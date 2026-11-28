@@ -220,8 +220,9 @@ def _install(root, chosen, dry, tx):
         allow.extend(new)
         added["settings"]["allow"] = new
         if added["settings"]["hook"] or new:
+            eol = "\r\n" if p.is_file() and b"\r\n" in p.read_bytes() else "\n"
             tx.touch(".claude/settings.json")
-            p.write_bytes((json.dumps(cur, indent=2) + "\n").encode("utf-8"))
+            p.write_bytes((json.dumps(cur, indent=2) + "\n").replace("\n", eol).encode("utf-8"))
 
     if not (root / "factory/jobs").exists():  # solo como directorio: uninstall nunca borra jobs sin --purge-jobs
         (root / "factory/jobs").mkdir()
@@ -320,7 +321,8 @@ def uninstall(root, dry, force, purge_jobs):
                 del cur[key]
         print("  - .claude/settings.json: hook guard y permisos de la fábrica")
         if not dry:
-            finish_merged(m, ".claude/settings.json", sp, json.dumps(cur, indent=2) + "\n" if cur else None, root)
+            eol = "\r\n" if b"\r\n" in sp.read_bytes() else "\n"
+            finish_merged(m, ".claude/settings.json", sp, (json.dumps(cur, indent=2) + "\n").replace("\n", eol) if cur else None, root)
     jobs = root / "factory/jobs"
     if purge_jobs and jobs.is_dir():
         print("  - factory/jobs/ (--purge-jobs)")
@@ -358,13 +360,17 @@ def finish_merged(m, rel, path, text, root):
         path.unlink()
         return
     bk = root / BK / (info.get("backup") or "-") / rel
-    if text is not None and bk.is_file() and text.rstrip("\r\n") == bk.read_bytes().decode("utf-8").rstrip("\r\n"):
+    norm = lambda t: t.replace("\r\n", "\n").rstrip("\n")  # noqa: E731
+    if text is not None and bk.is_file() and norm(text) == norm(bk.read_bytes().decode("utf-8")):
         shutil.copy2(bk, path)  # solo quedó lo original: devolverlo byte a byte
     else:
         path.write_bytes((text or "").encode("utf-8"))
 
 
 def main(argv=None):
+    for stream in (sys.stdout, sys.stderr):  # Windows redirigido usa cp1252 y revienta con "→"/acentos
+        if hasattr(stream, "reconfigure"):
+            stream.reconfigure(encoding="utf-8", errors="replace")
     ap = argparse.ArgumentParser(prog="software-factory")
     sub = ap.add_subparsers(dest="cmd", required=True)
     ins = sub.add_parser("install", help="instala la fábrica en un repo git (revierte todo si algo falla)")

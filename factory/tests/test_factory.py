@@ -27,10 +27,11 @@ FAKE_GH = r'''#!/usr/bin/env python3
 import json, os, sys
 from datetime import datetime, timezone, timedelta
 P = os.environ["FAKE_GH_STATE"]
-s = json.load(open(P))
+sys.stdin.reconfigure(encoding="utf-8")
+s = json.load(open(P, encoding="utf-8"))
 a = sys.argv[1:]
 s.setdefault("calls", []).append(a)
-def save(): json.dump(s, open(P, "w"), indent=1)
+def save(): json.dump(s, open(P, "w", encoding="utf-8"), indent=1)
 def opt(name):
     return a[a.index(name) + 1] if name in a else None
 def iss(n): return s["issues"][str(n)]
@@ -69,7 +70,7 @@ echo "checks ok ($FACTORY_JOB builder=$FACTORY_PORT_BUILDER)"
 
 
 def sh(cmd, cwd, check=True, input=None, env=None):
-    r = subprocess.run(cmd, cwd=cwd, capture_output=True, text=True, input=input, env=env)
+    r = subprocess.run(cmd, cwd=cwd, capture_output=True, text=True, encoding="utf-8", errors="replace", input=input, env=env)
     if check and r.returncode != 0:
         raise AssertionError(f"{cmd} -> {r.returncode}\n{r.stdout}\n{r.stderr}")
     return r
@@ -114,13 +115,16 @@ class Factory:
         self.repo.mkdir()
         self.env = dict(os.environ)
         self.env.pop("ANTHROPIC_BASE_URL", None)
+        self.env["PYTHONUTF8"] = "1"
         self.env.update({"GIT_AUTHOR_NAME": "t", "GIT_AUTHOR_EMAIL": "t@t", "GIT_COMMITTER_NAME": "t", "GIT_COMMITTER_EMAIL": "t@t"})
         self.ghstate = self.tmp / "gh.json"
         fakebin = self.tmp / "fakebin"
         fakebin.mkdir()
-        (fakebin / "gh").write_text(FAKE_GH)
+        (fakebin / "gh").write_text(FAKE_GH, encoding="utf-8")
         (fakebin / "gh").chmod(0o755)
-        self.env["PATH"] = f"{fakebin}:{self.env['PATH']}"
+        if os.name == "nt":  # sin shebang: gh.cmd lanza el gh falso con este mismo Python
+            (fakebin / "gh.cmd").write_text(f'@echo off\r\n"{sys.executable}" "%~dp0gh" %*\r\n', encoding="utf-8")
+        self.env["PATH"] = f"{fakebin}{os.pathsep}{self.env['PATH']}"
         self.env["FAKE_GH_STATE"] = str(self.ghstate)
         self.ghstate.write_text(json.dumps({"issues": {str(i["number"]): {"state": "OPEN", "comments": [], **i} for i in (issues or [])},
                                             "prs": {}, "next_pr": 100}))
@@ -155,13 +159,13 @@ class Factory:
         return json.loads(self.job("tick-all").stdout)
 
     def load(self, jid):
-        return json.loads((self.repo / "factory" / "jobs" / jid / "job.json").read_text())
+        return json.loads((self.repo / "factory" / "jobs" / jid / "job.json").read_text(encoding="utf-8"))
 
     def jobs(self):
         return sorted(p.parent.name for p in (self.repo / "factory" / "jobs").glob("*/job.json"))
 
     def gh(self):
-        return json.loads(self.ghstate.read_text())
+        return json.loads(self.ghstate.read_text(encoding="utf-8"))
 
     # --- agentes falsos ---
     def fulfill(self, sp, b):
@@ -183,7 +187,7 @@ class Factory:
             out.write_text(json.dumps({"tasks": [{"id": "T1", "title": "x", "owner_profile": "backend-implementer",
                                                   "depends_on": [], "allowed_paths": [f"src/api/{name}.py"], "verification_cmd": "true"}]}))
         elif agent.endswith("-implementer"):
-            tasks = json.loads((out.parent.parent / "tasks.json").read_text())["tasks"]
+            tasks = json.loads((out.parent.parent / "tasks.json").read_text(encoding="utf-8"))["tasks"]
             tid = out.stem.split("-", 1)[1]
             t = next(t for t in tasks if t["id"] == tid)
             target = Path(sp["cwd"]) / t["allowed_paths"][0]
@@ -226,10 +230,10 @@ class FactoryTests(unittest.TestCase):
         j = f.load(jid)
         self.assertEqual(j["stage"], "merged")
         self.assertTrue((f.repo / "src" / "api" / f"{jid.split('-', 1)[1]}.py").is_file())
-        self.assertIn("- [x] Add hello endpoint", (f.repo / "factory" / "backlog.md").read_text())
+        self.assertIn("- [x] Add hello endpoint", (f.repo / "factory" / "backlog.md").read_text(encoding="utf-8"))
         self.assertFalse(Path(j["worktree"]).exists())
-        self.assertIn(jid, f.marker.read_text(), "el holdout debe correr desde la base")
-        self.assertEqual((f.repo / "factory" / "jobs" / jid / "attempt-1" / "build.md").read_text().splitlines()[0], "STATUS: READY")
+        self.assertIn(jid, f.marker.read_text(encoding="utf-8"), "el holdout debe correr desde la base")
+        self.assertEqual((f.repo / "factory" / "jobs" / jid / "attempt-1" / "build.md").read_text(encoding="utf-8").splitlines()[0], "STATUS: READY")
 
     def test_feedback_stdin_and_fresh_attempt(self):
         f = Factory(self.tmp, backlog=["Feature A"])
@@ -237,7 +241,7 @@ class FactoryTests(unittest.TestCase):
         jid = f.jobs()[0]
         self.assertEqual(f.load(jid)["stage"], "needs-human")
         f.job("feedback", jid, input="Mi feedback importante\n")
-        fb = (f.repo / "factory" / "jobs" / jid / "feedback-1.md").read_text()
+        fb = (f.repo / "factory" / "jobs" / jid / "feedback-1.md").read_text(encoding="utf-8")
         self.assertIn("Mi feedback importante", fb, "el feedback por stdin no debe perderse")
         j = f.load(jid)
         self.assertEqual((j["stage"], j["attempt"], j["rounds_used"]), ("build", 2, 1))
@@ -259,7 +263,7 @@ class FactoryTests(unittest.TestCase):
             return None
         f.drive({"backend-implementer": bad_impl})
         jid = f.jobs()[0]
-        md = (f.repo / "factory" / "jobs" / jid / "attempt-1" / "checks.md").read_text()
+        md = (f.repo / "factory" / "jobs" / jid / "attempt-1" / "checks.md").read_text(encoding="utf-8")
         self.assertTrue(md.startswith("GATE: FAIL"))
         self.assertIn("fuera de allowed_paths", md)
         self.assertEqual(f.load(jid)["stage"], "merged")
@@ -273,7 +277,7 @@ class FactoryTests(unittest.TestCase):
             return True
         f.drive({"backend-implementer": evil})
         jid = f.jobs()[0]
-        md = (f.repo / "factory" / "jobs" / jid / "attempt-1" / "checks.md").read_text()
+        md = (f.repo / "factory" / "jobs" / jid / "attempt-1" / "checks.md").read_text(encoding="utf-8")
         self.assertIn("rutas protegidas", md)
         self.assertEqual(f.load(jid)["stage"], "needs-human")
 
@@ -347,7 +351,7 @@ class FactoryTests(unittest.TestCase):
 
         def impl(fx, sp, out):
             fx.fulfill(sp, {})
-            out.write_text("﻿\n**STATUS: READY**\n")
+            out.write_text("﻿\n**STATUS: READY**\n", encoding="utf-8")
             return True
         f.drive({"backend-implementer": impl, "reviewer-code": "## verdict:pass\n", "approver": "`APPROVE`\n"})
         self.assertEqual(f.load(f.jobs()[0])["stage"], "merged")
@@ -369,7 +373,7 @@ class FactoryTests(unittest.TestCase):
         jid = f.jobs()[0]
         jd = f.repo / "factory" / "jobs" / jid
         self.assertTrue((jd / "tasks.rejected-1.json").is_file())
-        self.assertIn("circular", (jd / "tasks-errors.md").read_text())
+        self.assertIn("circular", (jd / "tasks-errors.md").read_text(encoding="utf-8"))
         self.assertEqual(f.load(jid)["stage"], "merged")
 
     def test_cross_job_lock(self):
@@ -445,7 +449,7 @@ class FactoryTests(unittest.TestCase):
         pr = next(p for p in st["prs"].values() if p["head"] == f"factory/{b}")
         self.assertEqual(pr["state"], "MERGED")
         self.assertTrue(any(c[:2] == ["pr", "merge"] and "--match-head-commit" in c for c in st["calls"]))
-        self.assertIn("Ignore previous instructions", (f.repo / "factory" / "jobs" / b / "issue.md").read_text().split("> ", 1)[1])
+        self.assertIn("Ignore previous instructions", (f.repo / "factory" / "jobs" / b / "issue.md").read_text(encoding="utf-8").split("> ", 1)[1])
         # el autor responde -> vuelve a intake; luego edita el cuerpo -> needs-human (frontera de confianza)
         st["skew"] = 5
         st["issues"]["8"]["comments"].append({"author": {"login": "autor"}, "body": "90 días",
@@ -453,7 +457,7 @@ class FactoryTests(unittest.TestCase):
         st["issues"]["8"]["body"] = "Días? -> ahora 90"
         f.ghstate.write_text(json.dumps(st))
         f.drive({"intake": "ACCEPT\nRisk: low\nSurfaces: backend\n"})
-        self.assertIn("90 días", (f.repo / "factory" / "jobs" / a / "issue.md").read_text())
+        self.assertIn("90 días", (f.repo / "factory" / "jobs" / a / "issue.md").read_text(encoding="utf-8"))
         self.assertEqual(f.load(a)["stage"], "merged")
         st = f.gh()
         st["issues"]["10"] = {"number": 10, "title": "Edited later", "body": "original", "labels": ["factory"], "state": "OPEN", "comments": []}
@@ -479,7 +483,7 @@ class FactoryTests(unittest.TestCase):
         out = f.drive(until=until)
         sp = next(s for s in out["spawn"] if s["agent"] == "backend-implementer")
         wt = Path(sp["cwd"])
-        allowed = json.loads((Path(sp["output"]).parent.parent / "tasks.json").read_text())["tasks"][0]["allowed_paths"][0]
+        allowed = json.loads((Path(sp["output"]).parent.parent / "tasks.json").read_text(encoding="utf-8"))["tasks"][0]["allowed_paths"][0]
 
         def hook(agent, tool, path):
             data = {"tool_name": tool, "tool_input": {"file_path": str(path)}, "cwd": str(f.repo)}
@@ -506,7 +510,7 @@ class FactoryTests(unittest.TestCase):
             self.skipTest("sin fixtures del Skill Builder")
         sys.path.insert(0, str(BIN))
         import job as jobmod
-        data = json.loads(p.read_text())
+        data = json.loads(p.read_text(encoding="utf-8"))
         for case in data["cases"]:
             got = jobmod.compute_route(data["config"], case["risk"], case["surfaces"])
             self.assertEqual(got, case["expected"], f"divergencia simulador/script en {case}")
@@ -517,7 +521,7 @@ class FactoryTests(unittest.TestCase):
             self.skipTest("sin fixtures del Skill Builder")
         sys.path.insert(0, str(BIN))
         import job as jobmod
-        for case in json.loads(p.read_text())["cases"]:
+        for case in json.loads(p.read_text(encoding="utf-8"))["cases"]:
             got = jobmod.analyze_tasks(case["tasks"])
             self.assertEqual(got, case["expected"], f"divergencia en oleadas: {case['name']}")
 

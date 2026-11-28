@@ -8,7 +8,6 @@ a que terminen -> tick-all ...  hasta que "done" sea true.
 
 Solo usa la biblioteca estándar de Python (>= 3.9).
 """
-import fcntl
 import fnmatch
 import hashlib
 import json
@@ -59,8 +58,16 @@ def now():
     return datetime.now(timezone.utc).isoformat(timespec="seconds")
 
 
+for _s in (sys.stdin, sys.stdout, sys.stderr):  # Windows usa cp1252 por defecto: el estado y los mensajes son UTF-8
+    if hasattr(_s, "reconfigure"):
+        _s.reconfigure(encoding="utf-8", errors="replace")
+
+
 def run(cmd, cwd=None, check=True, input=None, timeout=None, env=None):
-    res = subprocess.run(cmd, cwd=cwd, input=input, capture_output=True, text=True,
+    if os.name == "nt" and cmd and not any(c in str(cmd[0]) for c in "/\\"):  # CreateProcess no resuelve gh.cmd/.bat
+        found = shutil.which(str(cmd[0]), path=(env or os.environ).get("PATH"))
+        cmd = [found or cmd[0], *cmd[1:]]
+    res = subprocess.run(cmd, cwd=cwd, input=input, capture_output=True, text=True, encoding="utf-8", errors="replace",
                          timeout=timeout, env=env)
     if check and res.returncode != 0:
         raise RuntimeError(f"{' '.join(map(str, cmd))} -> exit {res.returncode}: "
@@ -103,14 +110,37 @@ def init():
 
 @contextmanager
 def factory_lock():
-    """Un solo proceso mutando el estado a la vez."""
-    fh = open(JOBS / ".lock", "w")
+    """Un solo proceso mutando el estado a la vez (flock en Unix, msvcrt en Windows)."""
+    fh = open(JOBS / ".lock", "a+")
     try:
-        fcntl.flock(fh, fcntl.LOCK_EX)
+        if os.name == "nt":
+            import msvcrt
+            fh.seek(0)
+            msvcrt.locking(fh.fileno(), msvcrt.LK_LOCK, 1)  # bloquea (reintenta ~10 s) hasta obtenerlo
+        else:
+            import fcntl
+            fcntl.flock(fh, fcntl.LOCK_EX)
         yield
     finally:
-        fcntl.flock(fh, fcntl.LOCK_UN)
+        if os.name == "nt":
+            fh.seek(0)
+            msvcrt.locking(fh.fileno(), msvcrt.LK_UNLCK, 1)
+        else:
+            fcntl.flock(fh, fcntl.LOCK_UN)
         fh.close()
+
+
+def _find_bash():
+    """En Windows, 'bash' del PATH suele ser el de WSL (System32): usa Git Bash."""
+    if os.name == "nt":
+        for base in (os.environ.get("ProgramFiles"), os.environ.get("ProgramFiles(x86)"), os.environ.get("LOCALAPPDATA")):
+            for rel in ("Git/bin/bash.exe", "Programs/Git/bin/bash.exe"):
+                if base and (Path(base) / rel).is_file():
+                    return str(Path(base) / rel)
+    return shutil.which("bash") or "bash"
+
+
+BASH = _find_bash()
 
 
 def is_github():
@@ -636,7 +666,7 @@ def create_worktree(job, log):
             git("worktree", "add", "-b", job["branch"], str(wt), ref, cwd=REPO)
     boot = CFG.get("commands", {}).get("bootstrap", "").strip()
     if boot:
-        r = run(["bash", "-lc", boot], cwd=wt, check=False, timeout=1800, env=job_env(job))
+        r = run([BASH, "-lc", boot], cwd=wt, check=False, timeout=1800, env=job_env(job))
         if r.returncode != 0:
             log.append(f"{job['id']}: bootstrap falló (exit {r.returncode}); el gate lo reintentará")
     gcfg = CFG.get("integrations", {}).get("graphify", {})
@@ -702,14 +732,14 @@ def run_checks(job, log_path, timeout):
         if boot and CFG.get("commands", {}).get("bootstrap_in_gate", True):
             logf.write(f"$ {boot}\n")
             logf.flush()
-            r = subprocess.run(["bash", "-lc", boot], cwd=wt, stdout=logf, stderr=subprocess.STDOUT, env=env, timeout=timeout)
+            r = subprocess.run([BASH, "-lc", boot], cwd=wt, stdout=logf, stderr=subprocess.STDOUT, env=env, timeout=timeout)
             if r.returncode != 0:
                 return False, f"bootstrap exit {r.returncode}"
         checks = REPO / "factory" / "checks.sh"  # siempre la versión del checkout principal
         logf.write(f"$ bash {checks} --full\n")
         logf.flush()
         try:
-            r = subprocess.run(["bash", str(checks), "--full"], cwd=wt, stdout=logf, stderr=subprocess.STDOUT, env=env, timeout=timeout)
+            r = subprocess.run([BASH, str(checks), "--full"], cwd=wt, stdout=logf, stderr=subprocess.STDOUT, env=env, timeout=timeout)
         except subprocess.TimeoutExpired:
             return False, f"checks.sh superó el timeout de {timeout}s"
         if r.returncode != 0:
@@ -725,7 +755,7 @@ def run_checks(job, log_path, timeout):
                 env2 = dict(env, HOLDOUT_DIR=str(Path(tmp) / hold_dir))
                 logf.write(f"$ {hold_cmd}   (HOLDOUT_DIR={env2['HOLDOUT_DIR']}, versión de {ref})\n")
                 logf.flush()
-                r = subprocess.run(["bash", "-lc", hold_cmd], cwd=wt, stdout=logf, stderr=subprocess.STDOUT, env=env2, timeout=timeout)
+                r = subprocess.run([BASH, "-lc", hold_cmd], cwd=wt, stdout=logf, stderr=subprocess.STDOUT, env=env2, timeout=timeout)
                 if r.returncode != 0:
                     return False, f"holdout exit {r.returncode}"
             except subprocess.TimeoutExpired:

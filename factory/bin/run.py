@@ -21,16 +21,19 @@ from datetime import datetime, timezone
 from pathlib import Path
 
 BIN = Path(__file__).resolve().parent
+for _s in (sys.stdin, sys.stdout, sys.stderr):  # Windows usa cp1252 por defecto
+    if hasattr(_s, "reconfigure"):
+        _s.reconfigure(encoding="utf-8", errors="replace")
 
 
 def repo():
     out = subprocess.run(["git", "rev-parse", "--path-format=absolute", "--git-common-dir"],
-                         capture_output=True, text=True, check=True).stdout.strip()
+                         capture_output=True, text=True, encoding="utf-8", errors="replace", check=True).stdout.strip()
     return Path(out).resolve().parent
 
 
 def tick_all():
-    r = subprocess.run([sys.executable, str(BIN / "job.py"), "tick-all"], capture_output=True, text=True)
+    r = subprocess.run([sys.executable, str(BIN / "job.py"), "tick-all"], capture_output=True, text=True, encoding="utf-8", errors="replace")
     if r.returncode != 0:
         sys.exit(f"tick-all falló:\n{r.stderr}")
     return json.loads(r.stdout)
@@ -59,7 +62,7 @@ def launch(sp, template, root, dry):
         print("DRY", sp["cwd"], " ".join(shlex.quote(c) for c in cmd))
         return
     t0 = time.time()
-    r = subprocess.run(cmd, cwd=sp["cwd"], input=stdin, capture_output=True, text=True)
+    r = subprocess.run(cmd, cwd=sp["cwd"], input=stdin, capture_output=True, text=True, encoding="utf-8", errors="replace")
     (logs / f"{sp['agent']}-a{sp['attempt']}-{stamp}.log").write_text(r.stdout + "\n--- stderr ---\n" + r.stderr, encoding="utf-8")
     usd = None
     try:

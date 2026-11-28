@@ -141,6 +141,16 @@ class InstallerTests(unittest.TestCase):
             self.assertEqual(r.returncode, 0, r.stderr[-300:])
             subprocess.run([sys.executable, "-c", code, "uninstall", str(self.root)], cwd=root, check=True, capture_output=True)
 
+    def test_settings_json_crlf_roundtrip(self):
+        (self.root / ".claude").mkdir()
+        body = json.dumps(USER_SETTINGS, indent=2).replace("\n", "\r\n") + "\r\n"
+        (self.root / ".claude/settings.json").write_bytes(body.encode())
+        before = snapshot(self.root)
+        run("install", str(self.root), "--harness", "claude")
+        self.assertNotIn(b"\n", (self.root / ".claude/settings.json").read_bytes().replace(b"\r\n", b""))
+        run("uninstall", str(self.root))
+        self.assertEqual(snapshot(self.root), before)
+
     def test_roundtrip_empty_repo(self):
         before = snapshot(self.root)
         run("install", str(self.root), "--harness", "all")
