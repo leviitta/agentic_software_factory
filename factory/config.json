@@ -1,0 +1,377 @@
+{
+  "schema_version": 4,
+  "project": "my-app",
+  "mode": "github",
+  "harness": "dual",
+  "base_branch": "main",
+  "remote": "origin",
+  "concurrency": 2,
+  "max_rounds": 3,
+  "max_agent_retries": 2,
+  "worktree_pattern": ".worktrees/<job-id>",
+  "labels": {
+    "trust": "factory",
+    "needs_human": "factory:needs-human",
+    "needs_info": "factory:needs-info"
+  },
+  "ports": {
+    "base": 5100,
+    "stride": 10,
+    "offsets": {
+      "builder": 0,
+      "ux": 1,
+      "ui": 2,
+      "test_db": 3
+    }
+  },
+  "models": {
+    "haiku": "claude-haiku-5-5",
+    "sonnet": "claude-sonnet-5-5",
+    "opus": "claude-opus-5-5"
+  },
+  "models_opencode": {
+    "haiku": "anthropic/claude-haiku-5-5",
+    "sonnet": "anthropic/claude-sonnet-5-5",
+    "opus": "anthropic/claude-opus-5-5"
+  },
+  "prices_usd_per_1m_tokens": {
+    "haiku": {
+      "in": 0.1,
+      "out": 0.5
+    },
+    "sonnet": {
+      "in": 2,
+      "out": 10
+    },
+    "opus": {
+      "in": 4,
+      "out": 20
+    }
+  },
+  "commands": {
+    "bootstrap": "uv sync --frozen",
+    "bootstrap_in_gate": true,
+    "holdout": "uv run pytest \"$HOLDOUT_DIR\" -q --tb=short",
+    "gate_timeout_sec": 1800
+  },
+  "holdout_dir": "factory/holdout",
+  "protected_paths": [
+    "factory/",
+    ".claude/",
+    ".opencode/",
+    ".agents/",
+    "CLAUDE.md",
+    "AGENTS.md"
+  ],
+  "enforce_profile_paths": true,
+  "guardrails": {
+    "label_trust_boundary": true,
+    "diff_scope_check": true
+  },
+  "surfaces": {
+    "backend": {
+      "paths": [
+        "src/api/",
+        "src/services/",
+        "src/domain/"
+      ],
+      "reviewers": [
+        "code"
+      ]
+    },
+    "data": {
+      "paths": [
+        "migrations/",
+        "src/db/",
+        "src/models/",
+        "src/pipelines/"
+      ],
+      "reviewers": [
+        "code",
+        "security"
+      ]
+    },
+    "ui": {
+      "paths": [
+        "src/ui/",
+        "templates/"
+      ],
+      "reviewers": [
+        "code",
+        "ui"
+      ]
+    },
+    "ux": {
+      "paths": [
+        "src/ui/",
+        "templates/",
+        "src/cli/"
+      ],
+      "reviewers": [
+        "ux"
+      ]
+    },
+    "infra": {
+      "paths": [
+        "Dockerfile",
+        "docker-compose.yml",
+        ".github/workflows/",
+        "infra/"
+      ],
+      "reviewers": [
+        "code",
+        "security"
+      ]
+    },
+    "auth": {
+      "paths": [
+        "src/auth/",
+        "src/api/auth/"
+      ],
+      "reviewers": [
+        "code",
+        "security"
+      ]
+    },
+    "payments": {
+      "paths": [
+        "src/billing/",
+        "src/payments/",
+        "src/services/billing.py"
+      ],
+      "reviewers": [
+        "code",
+        "security"
+      ]
+    }
+  },
+  "routing": {
+    "always": [
+      "code"
+    ],
+    "high_risk_adds": [
+      "security"
+    ],
+    "default_model": "sonnet",
+    "risk_models": {
+      "low": {
+        "security": "sonnet",
+        "ux": "haiku",
+        "ui": "haiku",
+        "code": "sonnet"
+      },
+      "medium": {
+        "security": "sonnet",
+        "ux": "sonnet",
+        "ui": "sonnet",
+        "code": "sonnet"
+      },
+      "high": {
+        "security": "opus",
+        "ux": "sonnet",
+        "ui": "sonnet",
+        "code": "opus"
+      }
+    },
+    "egm_full": {
+      "on_high_risk": true,
+      "on_multi_surface": true,
+      "surfaces": [
+        "auth",
+        "payments"
+      ]
+    }
+  },
+  "policy": {
+    "surface_risk_floor": {
+      "auth": "high",
+      "payments": "high",
+      "infra": "medium",
+      "data": "medium"
+    },
+    "human_approval": {
+      "risks": [
+        "high"
+      ],
+      "surfaces": [
+        "auth",
+        "payments"
+      ]
+    }
+  },
+  "agents": {
+    "intake": {
+      "model": "sonnet"
+    },
+    "spec-writer": {
+      "model": "opus"
+    },
+    "approver": {
+      "model": "opus"
+    },
+    "implementers": {
+      "backend-implementer": {
+        "model": "opus",
+        "paths": [
+          "src/api/",
+          "src/services/",
+          "src/domain/",
+          "src/auth/",
+          "src/billing/",
+          "src/payments/"
+        ]
+      },
+      "data-ml-implementer": {
+        "model": "opus",
+        "paths": [
+          "migrations/",
+          "src/db/",
+          "src/models/",
+          "src/pipelines/"
+        ]
+      },
+      "interface-implementer": {
+        "model": "opus",
+        "paths": [
+          "src/ui/",
+          "templates/",
+          "src/cli/"
+        ]
+      },
+      "infra-devops-implementer": {
+        "model": "opus",
+        "paths": [
+          "Dockerfile",
+          "docker-compose.yml",
+          ".github/workflows/",
+          "infra/"
+        ]
+      },
+      "qa-test-implementer": {
+        "model": "opus",
+        "paths": [
+          "tests/"
+        ]
+      }
+    },
+    "reviewers": {
+      "security": {
+        "agent": "reviewer-security",
+        "port": null
+      },
+      "ux": {
+        "agent": "reviewer-ux",
+        "port": "ux"
+      },
+      "ui": {
+        "agent": "reviewer-ui",
+        "port": "ui"
+      },
+      "code": {
+        "agent": "reviewer-code",
+        "port": null
+      }
+    }
+  },
+  "integrations": {
+    "egm": {
+      "enabled": true,
+      "complexity_router": true,
+      "drift_report": true,
+      "ref": ""
+    },
+    "graphify": {
+      "enabled": true,
+      "mode": "cli",
+      "ref": ""
+    },
+    "karpathy": {
+      "enabled": true,
+      "ref": ""
+    },
+    "ponytail": {
+      "enabled": true,
+      "review": true,
+      "ref": ""
+    },
+    "headroom": {
+      "enabled": true,
+      "port": 8787,
+      "retrieve_mcp": true,
+      "ref": ""
+    },
+    "caveman": {
+      "enabled": true,
+      "mode": "caveman",
+      "proxy": false,
+      "ref": ""
+    }
+  },
+  "runner": {
+    "claude": "claude -p --agent {agent} --model {model} --output-format json --permission-mode acceptEdits --add-dir {root} --allowedTools \"Bash,Read,Write,Edit,MultiEdit,Glob,Grep\"",
+    "opencode": "opencode run --agent {agent} --model {model_id} {prompt}"
+  },
+  "state_machine": {
+    "running": [
+      "intake",
+      "spec",
+      "build",
+      "gate",
+      "review",
+      "approve",
+      "merging"
+    ],
+    "transitions": {
+      "intake": [
+        "spec",
+        "needs-info",
+        "needs-human",
+        "rejected"
+      ],
+      "needs-info": [
+        "intake",
+        "rejected"
+      ],
+      "spec": [
+        "build",
+        "needs-human",
+        "rejected"
+      ],
+      "build": [
+        "gate",
+        "needs-human",
+        "rejected"
+      ],
+      "gate": [
+        "review",
+        "build",
+        "needs-human",
+        "rejected"
+      ],
+      "review": [
+        "approve",
+        "build",
+        "needs-human",
+        "rejected"
+      ],
+      "approve": [
+        "merging",
+        "needs-human",
+        "rejected"
+      ],
+      "merging": [
+        "merged",
+        "build",
+        "needs-human",
+        "rejected"
+      ],
+      "needs-human": [
+        "build",
+        "merging",
+        "rejected"
+      ],
+      "merged": [],
+      "rejected": []
+    }
+  }
+}

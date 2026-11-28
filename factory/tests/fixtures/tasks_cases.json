@@ -1,0 +1,193 @@
+{
+ "generated_by": "Skill Builder v4 analyzeTasks()",
+ "cases": [
+  {
+   "name": "panel-b",
+   "tasks": [
+    {
+     "id": "T1",
+     "title": "Migración tabla idempotency_keys con índice UNIQUE",
+     "owner_profile": "data-ml-implementer",
+     "depends_on": [],
+     "allowed_paths": [
+      "migrations/",
+      "src/db/models.py"
+     ],
+     "verification_cmd": "uv run pytest tests/unit/test_models.py -q --tb=short"
+    },
+    {
+     "id": "T2",
+     "title": "Tests de contrato webhook (401 firma, 200 dup, 202 ok)",
+     "owner_profile": "qa-test-implementer",
+     "depends_on": [
+      "T1"
+     ],
+     "allowed_paths": [
+      "tests/contract/test_webhooks.py"
+     ],
+     "verification_cmd": "uv run pytest tests/contract/test_webhooks.py -q --tb=short"
+    },
+    {
+     "id": "T3",
+     "title": "Endpoint FastAPI + verificación HMAC en servicio billing",
+     "owner_profile": "backend-implementer",
+     "depends_on": [
+      "T2"
+     ],
+     "allowed_paths": [
+      "src/api/webhooks.py",
+      "src/services/billing.py"
+     ],
+     "verification_cmd": "uv run pytest tests/contract/test_webhooks.py -q --tb=short"
+    },
+    {
+     "id": "T4",
+     "title": "Vista de estado de webhooks en panel admin",
+     "owner_profile": "interface-implementer",
+     "depends_on": [
+      "T1"
+     ],
+     "allowed_paths": [
+      "src/ui/webhooks_view.py"
+     ],
+     "verification_cmd": "uv run pytest tests/unit/test_ui_webhooks.py -q --tb=short"
+    }
+   ],
+   "expected": {
+    "waves": [
+     {
+      "num": 1,
+      "tasks": [
+       "T1"
+      ],
+      "collisions": []
+     },
+     {
+      "num": 2,
+      "tasks": [
+       "T2",
+       "T4"
+      ],
+      "collisions": []
+     },
+     {
+      "num": 3,
+      "tasks": [
+       "T3"
+      ],
+      "collisions": []
+     }
+    ],
+    "cycleIds": []
+   }
+  },
+  {
+   "name": "ciclo",
+   "tasks": [
+    {
+     "id": "A",
+     "depends_on": [
+      "B"
+     ],
+     "allowed_paths": [
+      "src/a.py"
+     ]
+    },
+    {
+     "id": "B",
+     "depends_on": [
+      "A"
+     ],
+     "allowed_paths": [
+      "src/b.py"
+     ]
+    },
+    {
+     "id": "C",
+     "depends_on": [],
+     "allowed_paths": [
+      "src/"
+     ]
+    }
+   ],
+   "expected": {
+    "waves": [
+     {
+      "num": 1,
+      "tasks": [
+       "C"
+      ],
+      "collisions": []
+     }
+    ],
+    "cycleIds": [
+     "A",
+     "B"
+    ]
+   }
+  },
+  {
+   "name": "colision-y-glob",
+   "tasks": [
+    {
+     "id": "X",
+     "depends_on": [],
+     "allowed_paths": [
+      "src/api/"
+     ]
+    },
+    {
+     "id": "Y",
+     "depends_on": [],
+     "allowed_paths": [
+      "src/api/v1/x.py"
+     ]
+    },
+    {
+     "id": "Z",
+     "depends_on": [],
+     "allowed_paths": [
+      "src/*/test_*.py"
+     ]
+    },
+    {
+     "id": "W",
+     "depends_on": [
+      "X"
+     ],
+     "allowed_paths": [
+      "src/ui/test_a.py"
+     ]
+    }
+   ],
+   "expected": {
+    "waves": [
+     {
+      "num": 1,
+      "tasks": [
+       "X",
+       "Y",
+       "Z"
+      ],
+      "collisions": [
+       {
+        "taskA": "X",
+        "taskB": "Y",
+        "pathA": "src/api/",
+        "pathB": "src/api/v1/x.py"
+       }
+      ]
+     },
+     {
+      "num": 2,
+      "tasks": [
+       "W"
+      ],
+      "collisions": []
+     }
+    ],
+    "cycleIds": []
+   }
+  }
+ ]
+}
