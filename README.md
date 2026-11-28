@@ -8,7 +8,7 @@ reintentos, locks y rutas protegidas gestionados por scripts deterministas (Pyth
 
 Si eres un agente (Claude Code, Codex, OpenCode, Antigravity, Pi…) y el usuario te pidió instalar la fábrica, sigue esto. Es no interactivo: nunca pregunta nada.
 
-1. **Requisitos:** el proyecto debe ser un repo git (si no lo es, pregunta al usuario antes de `git init`) y debe haber `uv` (`uv --version`). Sin uv: `pipx run --spec git+https://github.com/leviitta/agentic_software_factory software-factory …`, o clona este repo y usa `bash install.sh …`. En Windows, hazlo desde WSL.
+1. **Requisitos:** el proyecto debe ser un repo git (si no lo es, pregunta al usuario antes de `git init`) y debe haber `uv` (`uv --version`). Sin uv: `pipx run --spec git+https://github.com/leviitta/agentic_software_factory software-factory …`, o clona este repo y usa `bash install.sh …`. Funciona igual en Linux, WSL y Windows (ver «Plataformas»).
 2. **Elige el harness tú mismo:** el agente en el que estás corriendo (`claude`, `codex`, `opencode`, `antigravity` o `pi`). No uses el valor por defecto (`dual`). Pregunta solo si el usuario quiere más de uno (`--harness claude,codex`).
 3. **Ensaya y luego instala** (`--json`: stdout es un único JSON, el log humano va a stderr):
 
@@ -128,6 +128,20 @@ Un job se detiene en `needs-human` si el riesgo es `high`, toca `auth`/`payments
 o el issue cambió tras el snapshot. Respóndele con `factory/bin/job feedback <id> --file nota.md`,
 `approve <id>` o `reject <id>`. Los artefactos de cada job quedan en `factory/jobs/<id>/` (ignorado por git).
 
-**Windows:** el instalador funciona en PowerShell (sin permiso de symlinks deja una copia de la skill en `.claude/skills/`), pero la fábrica en sí (`job.py` usa `fcntl`, los scripts son bash) solo corre en Linux/macOS o **WSL**. Instálala y úsala desde WSL.
+## Plataformas
+
+| Plataforma | Instalador | Fábrica (`factory/bin/*`) | Verificado en CI |
+|---|---|---|---|
+| Linux | sí | sí | `ubuntu-latest`, Python 3.9 y 3.12 |
+| WSL | sí (es Linux) | sí | mismo userland que Linux; no tiene job propio |
+| Windows nativo | sí | sí, con **Git for Windows** (Git Bash) y Python en el PATH | `windows-latest`, Python 3.9 y 3.12 |
+
+Cada job instala la fábrica en un repo limpio con `uvx`, corre sus 21 tests e2e y la desinstala dejando el repo intacto.
+
+Notas para Windows:
+- Los scripts son bash: la fábrica usa Git Bash (`C:\Program Files\Git\bin\bash.exe`) y **no** el `bash` de WSL que `System32` pone en el PATH.
+- Sin permiso para crear symlinks (Modo desarrollador / administrador), `.claude/skills/software-factory` es una copia de la skill; se refresca al reinstalar.
+- `.gitattributes` fuerza LF: con `core.autocrlf` los scripts bash fallarían (`bad interpreter: bash\r`).
+- Lo que **no** está verificado: ejecutar un job con agentes reales en Windows (los tests usan agentes falsos). Tu proyecto debe tener Git Bash instalado; PowerShell/cmd solos no bastan para `checks.sh`.
 
 Requisitos: Python ≥ 3.9, bash, git (`gh` para modo GitHub).
