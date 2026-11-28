@@ -92,9 +92,9 @@ def main(argv=None):
         p.write_text(json.dumps(cur, indent=2) + "\n")
 
     (root / "factory/jobs").mkdir(exist_ok=True)
-    for f in (root / "factory/bin").iterdir():
+    for f in [*(root / "factory/bin").iterdir(), root / "factory/checks.sh", root / "factory/tests/test_factory.py",
+              *(root / ".agents/skills/software-factory/scripts").glob("*.sh")]:
         f.chmod(0o755)
-    (root / "factory/checks.sh").chmod(0o755)
     print("""Listo. Siguiente:
   1) factory/bin/selftest        # 19 tests e2e
   2) editar factory/config.json  # stack, checks, base branch, modelos, políticas
