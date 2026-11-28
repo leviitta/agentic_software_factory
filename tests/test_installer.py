@@ -107,6 +107,40 @@ class InstallerTests(unittest.TestCase):
         for p in paths:
             self.assertTrue((self.root / p).exists(), p)  # git add no fallará por rutas inexistentes
 
+    def test_json_mode_for_agents(self):
+        def call(*args):
+            out, err = io.StringIO(), io.StringIO()
+            code = 0
+            with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+                try:
+                    cli.main(list(args))
+                except SystemExit as e:
+                    code = e.code
+            return code, out.getvalue(), err.getvalue()
+
+        code, out, err = call("install", str(self.root), "--harness", "claude", "--json")
+        res = json.loads(out)  # stdout = exactamente un JSON
+        self.assertEqual((code, res["ok"], res["action"]), (0, True, "install"))
+        self.assertIn("factory/bin/job.py", res["changed"])
+        self.assertEqual(res["next_steps"][0]["run"], "factory/bin/selftest")
+        self.assertIn("Listo", err)  # el log humano va a stderr
+        code, out, _ = call("install", str(self.root), "--harness", "foo", "--json")
+        self.assertEqual((code, json.loads(out)["ok"]), (1, False))
+        self.assertIn("harness inválido", json.loads(out)["error"])
+        code, out, _ = call("uninstall", str(self.root), "--json")
+        self.assertEqual((code, json.loads(out)), (0, {"ok": True, "action": "uninstall", "dry_run": False, "kept": []}))
+        code, out, _ = call("uninstall", str(self.root), "--json")  # ya no hay nada registrado
+        self.assertEqual((code, json.loads(out)["ok"]), (1, False))
+
+    def test_console_script_exit_code_is_zero(self):  # el entry point hace sys.exit(main())
+        code = "import sys; from software_factory.cli import main; sys.exit(main(sys.argv[1:]))"
+        root = Path(cli.__file__).resolve().parent.parent
+        for extra in ([], ["--json"]):
+            r = subprocess.run([sys.executable, "-c", code, "install", str(self.root), "--harness", "claude", *extra],
+                               cwd=root, capture_output=True, text=True)
+            self.assertEqual(r.returncode, 0, r.stderr[-300:])
+            subprocess.run([sys.executable, "-c", code, "uninstall", str(self.root)], cwd=root, check=True, capture_output=True)
+
     def test_roundtrip_empty_repo(self):
         before = snapshot(self.root)
         run("install", str(self.root), "--harness", "all")

@@ -4,6 +4,7 @@ Install es transaccional: cada ruta se respalda ANTES de tocarla y, si algo fall
 Lo instalado queda en .factory-backup/manifest.json, que es lo que usa uninstall.
 """
 import argparse
+import contextlib
 import filecmp
 import hashlib
 import json
@@ -110,7 +111,7 @@ def install(root, chosen, dry):
     mf = root / MANIFEST
     old = mf.read_bytes() if mf.is_file() else None
     try:
-        _install(root, chosen, dry, tx)
+        return _install(root, chosen, dry, tx)
     except BaseException:
         if not dry:
             if old is None:
@@ -183,7 +184,8 @@ def _install(root, chosen, dry, tx):
     print("==> .gitignore")
     added["gitignore"] = ensure_lines(".gitignore", GITIGNORE)
     if dry:
-        return print("Dry-run: nada escrito.")
+        print("Dry-run: nada escrito.")
+        return {"dry_run": True}
 
     if new_cfg:  # el runner usa config.harness; "dual" = Claude + OpenCode (ejecuta con Claude)
         cfgp = root / "factory/config.json"
@@ -255,12 +257,16 @@ def _install(root, chosen, dry, tx):
     if os.name == "nt":
         print("AVISO: factory/bin/job.py usa fcntl y los scripts son bash: en Windows ejecútala desde WSL (o Git Bash no basta por fcntl).")
     add = " ".join(dict.fromkeys(["factory", ".agents", *(HARNESSES[h].split("/")[0] for h in chosen), ".graphifyignore", ".gitignore"]))
-    print(f"""Listo. Siguiente:
-  1) factory/bin/selftest        # tests e2e
-  2) editar factory/config.json  # stack, checks, base branch, modelos, políticas
-  3) factory/bin/job doctor
-  4) git add {add} && git commit -m 'Add software factory'
-Para deshacerlo: software-factory uninstall""")
+    steps = [("factory/bin/selftest", "tests e2e"),
+             ("editar factory/config.json y factory/checks.sh", "stack, checks, base branch, modelos, políticas"),
+             ("factory/bin/job doctor", "valida entorno y configuración"),
+             (f"git add {add} && git commit -m 'Add software factory'", "los worktrees necesitan factory/ commiteado")]
+    print("Listo. Siguiente:")
+    for n, (cmd, why) in enumerate(steps, 1):
+        print(f"  {n}) {cmd}        # {why}")
+    print("Para deshacerlo: software-factory uninstall")
+    return {"dry_run": False, "changed": sorted({r for r, k in tx.log if k != "adopted"}),
+            "next_steps": [{"run": c, "why": w} for c, w in steps]}
 
 
 def uninstall(root, dry, force, purge_jobs):
@@ -323,7 +329,8 @@ def uninstall(root, dry, force, purge_jobs):
     elif jobs.is_dir() and any(jobs.iterdir()):
         print("  ! factory/jobs/ tiene jobs: se conserva (usa --purge-jobs para borrarlo)")
     if dry:
-        return print("Dry-run: nada cambió.")
+        print("Dry-run: nada cambió.")
+        return {"dry_run": True, "kept": sorted(kept)}
     for pc in (root / "factory").rglob("__pycache__"):  # lo genera Python al ejecutar la fábrica
         shutil.rmtree(pc, ignore_errors=True)
     rmdirs(root, m["dirs"])
@@ -331,7 +338,8 @@ def uninstall(root, dry, force, purge_jobs):
         m["owned"] = kept
         m["dirs"] = [d for d in m["dirs"] if (root / d).exists()]
         (root / MANIFEST).write_text(json.dumps(m, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
-        return print(f"Listo, salvo {len(kept)} archivo(s) modificados por ti (el manifiesto los conserva).")
+        print(f"Listo, salvo {len(kept)} archivo(s) modificados por ti (el manifiesto los conserva).")
+        return {"dry_run": False, "kept": sorted(kept)}
     for b in {i["backup"] for i in m["owned"].values() if i.get("backup")}:
         shutil.rmtree(root / BK / b, ignore_errors=True)
     remove(root / MANIFEST)
@@ -340,6 +348,7 @@ def uninstall(root, dry, force, purge_jobs):
     except OSError:
         print(f"  (queda {BK}/ con respaldos de corridas anteriores: bórralo si ya no los necesitas)")
     print("Listo: el repo volvió a su estado anterior.")
+    return {"dry_run": False, "kept": []}
 
 
 def finish_merged(m, rel, path, text, root):
@@ -363,19 +372,36 @@ def main(argv=None):
     ins.add_argument("--harness", default="dual", metavar="LISTA",
                      help="coma-separado entre claude,opencode,codex,antigravity,pi; 'dual'=claude,opencode; 'all'=todos")
     ins.add_argument("--dry-run", action="store_true")
+    ins.add_argument("--json", action="store_true", help="resumen en JSON por stdout (el log va a stderr); para agentes")
     un = sub.add_parser("uninstall", help="deshace la instalación y restaura los archivos originales")
     un.add_argument("dest", nargs="?", default=".")
     un.add_argument("--dry-run", action="store_true")
+    un.add_argument("--json", action="store_true", help="resumen en JSON por stdout (el log va a stderr); para agentes")
     un.add_argument("--force", action="store_true", help="quita también los archivos que modificaste")
     un.add_argument("--purge-jobs", action="store_true", help="borra factory/jobs/ (historial de jobs)")
     a = ap.parse_args(argv)
+    if not a.json:
+        _run(a)
+        return  # el script de consola hace sys.exit(main()): no devolver nada (código 0)
+    try:  # modo agente: stdout solo lleva el JSON final; el log humano va a stderr
+        with contextlib.redirect_stdout(sys.stderr):
+            res = _run(a)
+        print(json.dumps({"ok": True, "action": a.cmd, **res}, ensure_ascii=False))
+    except SystemExit as e:
+        if isinstance(e.code, str):
+            print(json.dumps({"ok": False, "action": a.cmd, "error": e.code.removeprefix("ERROR: ")}, ensure_ascii=False))
+            sys.exit(1)
+        raise
+
+
+def _run(a):
     root = git_root(a.dest)
     if a.cmd == "uninstall":
         return uninstall(root, a.dry_run, a.force, a.purge_jobs)
     chosen = {"dual": "claude,opencode", "all": ",".join(HARNESSES)}.get(a.harness, a.harness).split(",")
     if not chosen or any(h not in HARNESSES for h in chosen):
         sys.exit(f"ERROR: --harness inválido '{a.harness}'. Usa: {', '.join(HARNESSES)}, dual, all")
-    install(root, [h for h in HARNESSES if h in chosen], a.dry_run)  # orden estable
+    return install(root, [h for h in HARNESSES if h in chosen], a.dry_run)  # orden estable
 
 
 if __name__ == "__main__":
