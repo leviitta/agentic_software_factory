@@ -1,0 +1,2 @@
+# Fuerza LF al clonar/instalar (en Windows autocrlf rompe los scripts bash: "bad interpreter: bash\r")
+* text=auto eol=lf

@@ -71,6 +71,34 @@ class InstallerTests(unittest.TestCase):
         run("uninstall", str(self.root))
         self.assertEqual(snapshot(self.root), before)
 
+    def test_crlf_and_lf_files_keep_their_bytes(self):
+        crlf = "# mio\r\nnode_modules/\r\nsin-salto"  # CRLF y sin salto final
+        (self.root / ".gitignore").write_bytes(crlf.encode())
+        (self.root / ".graphifyignore").write_bytes(b"a/\nb/\n")
+        before = snapshot(self.root)
+        run("install", str(self.root), "--harness", "claude")
+        gi = (self.root / ".gitignore").read_bytes()
+        self.assertTrue(gi.startswith(crlf.encode() + b"\r\n"), "las líneas originales no se tocan")
+        self.assertNotIn(b"\n", gi.replace(b"\r\n", b""), "lo añadido usa el mismo fin de línea")
+        self.assertTrue((self.root / ".graphifyignore").read_bytes().startswith(b"a/\nb/\n"))
+        run("uninstall", str(self.root))
+        after = snapshot(self.root)
+        self.assertEqual(after, before)  # byte a byte, también sin salto de línea final
+
+    def test_old_crlf_leftovers_are_fixed_and_removed(self):
+        run("install", str(self.root), "--harness", "claude")
+        (self.root / cli.MANIFEST).unlink()
+        for f in (self.root / "factory/bin").glob("*"):  # como los dejó una instalación hecha desde Windows
+            f.write_bytes(f.read_bytes().replace(b"\n", b"\r\n"))
+        run("install", str(self.root), "--harness", "claude")
+        self.assertNotIn(b"\r\n", (self.root / "factory/bin/guard").read_bytes())
+        run("uninstall", str(self.root))
+        self.assertFalse((self.root / "factory/bin").exists())
+
+    def test_repo_forces_lf(self):
+        ga = (Path(cli.__file__).resolve().parent.parent / ".gitattributes").read_text()
+        self.assertIn("eol=lf", ga)
+
     def test_roundtrip_empty_repo(self):
         before = snapshot(self.root)
         run("install", str(self.root), "--harness", "all")

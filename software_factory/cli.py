@@ -74,7 +74,7 @@ class Txn:
             if kind == "adopted":
                 continue  # ya estaba ahí antes de esta corrida
             remove(self.root / rel)
-            if kind == "saved":
+            if kind in ("saved", "replaced"):
                 restore(self.bk / rel, self.root / rel)
         rmdirs(self.root, self.dirs)
         shutil.rmtree(self.bk, ignore_errors=True)
@@ -136,6 +136,14 @@ def _install(root, chosen, dry, tx):
             return print(f"  = {rel}")
         if rel == "factory/config.json" and d.is_file():
             return print(f"  = {rel} (existente, se conserva)")
+        if prev is None and d.is_file() and d.read_bytes().replace(b"\r\n", b"\n") == src.read_bytes().replace(b"\r\n", b"\n"):
+            if dry:
+                return print(f"  ~ {rel} (resto de una instalación anterior con CRLF: se corrige a LF)")
+            tx.touch(rel)  # respaldo solo para el rollback; no cuenta como archivo del usuario
+            tx.log[-1] = (rel, "replaced")
+            tx.dirs += [x.as_posix() for x in Path(rel).parents if x.as_posix() != "."]
+            print(f"  ~ {rel} (resto de una instalación anterior con CRLF: se corrige a LF)")
+            return shutil.copy2(src, d)
         if dry:
             return print(f"  ~ {rel} (se respaldaría)" if d.is_file() else f"  + {rel}")
         existed = d.is_file()
@@ -147,15 +155,18 @@ def _install(root, chosen, dry, tx):
         for f in sorted(p for p in src.rglob("*") if p.is_file() and p.suffix != ".pyc" and "__pycache__" not in p.parts):
             copy(f, f"{prefix}/{f.relative_to(src).as_posix()}")
 
-    def ensure_lines(rel, lines):  # solo añade las líneas que falten; devuelve las añadidas
+    def ensure_lines(rel, lines):  # solo añade al final las líneas que falten (bytes intactos, mismo fin de línea)
         p = root / rel
-        cur = p.read_text(encoding="utf-8").splitlines() if p.is_file() else []
-        add = [l for l in dict.fromkeys(lines) if l and l not in cur]
+        raw = p.read_bytes().decode("utf-8") if p.is_file() else ""
+        add = [l for l in dict.fromkeys(lines) if l and l not in raw.splitlines()]
         for l in add:
             print(f"  + {rel}: {l}")
         if add and not dry:
             tx.touch(rel)
-            p.write_text("\n".join(cur + add) + "\n", encoding="utf-8")
+            eol = "\r\n" if "\r\n" in raw else "\n"
+            if raw and not raw.endswith("\n"):
+                raw += eol
+            p.write_bytes((raw + eol.join(add) + eol).encode("utf-8"))
         return add
 
     print(f"==> Software Factory → {root} (harness: {', '.join(chosen)})")
@@ -208,7 +219,7 @@ def _install(root, chosen, dry, tx):
         added["settings"]["allow"] = new
         if added["settings"]["hook"] or new:
             tx.touch(".claude/settings.json")
-            p.write_text(json.dumps(cur, indent=2) + "\n", encoding="utf-8")
+            p.write_bytes((json.dumps(cur, indent=2) + "\n").encode("utf-8"))
 
     if not (root / "factory/jobs").exists():  # solo como directorio: uninstall nunca borra jobs sin --purge-jobs
         (root / "factory/jobs").mkdir()
@@ -220,7 +231,7 @@ def _install(root, chosen, dry, tx):
     # manifiesto (lo último: si falla, también se revierte)
     m = prev or {"owned": {}, "dirs": [], "added": {"gitignore": [], "graphifyignore": [], "settings": {"hook": False, "allow": []}}}
     for rel, kind in tx.log:
-        kind = "created" if kind == "adopted" else kind
+        kind = "created" if kind in ("adopted", "replaced") else kind
         info = m["owned"].setdefault(rel, {"kind": "merged" if rel in MERGED else kind,
                                            "existed": kind == "saved", "backup": tx.bk.name if kind == "saved" else None})
         f = root / rel
@@ -232,6 +243,9 @@ def _install(root, chosen, dry, tx):
     a["graphifyignore"] += [l for l in added["graphifyignore"] if l not in a["graphifyignore"]]
     a["settings"]["hook"] = a["settings"]["hook"] or added["settings"]["hook"]
     a["settings"]["allow"] += [r for r in added["settings"]["allow"] if r not in a["settings"]["allow"]]
+    for rel, kind in tx.log:  # los respaldos de "replaced" eran solo para el rollback
+        if kind == "replaced":
+            remove(tx.bk / rel)
     text = json.dumps(m, indent=2, ensure_ascii=False) + "\n"
     mf = root / MANIFEST
     if not (mf.is_file() and mf.read_text(encoding="utf-8") == text):
@@ -278,11 +292,11 @@ def uninstall(root, dry, force, purge_jobs):
         p = root / rel
         if not lines or not p.is_file():
             continue
-        cur = p.read_text(encoding="utf-8").splitlines()
-        left = [l for l in cur if l not in lines]
+        cur = p.read_bytes().decode("utf-8").splitlines(keepends=True)
+        left = [l for l in cur if l.rstrip("\r\n") not in lines]
         print(f"  - {rel}: {len(cur) - len(left)} línea(s)")
         if not dry:
-            finish_merged(m, rel, p, "\n".join(left) + "\n" if left else None)
+            finish_merged(m, rel, p, "".join(left) if left else None, root)
     sp = root / ".claude/settings.json"
     if sp.is_file() and (a["settings"]["hook"] or a["settings"]["allow"]):
         cur = json.loads(sp.read_text(encoding="utf-8") or "{}")
@@ -299,7 +313,7 @@ def uninstall(root, dry, force, purge_jobs):
                 del cur[key]
         print("  - .claude/settings.json: hook guard y permisos de la fábrica")
         if not dry:
-            finish_merged(m, ".claude/settings.json", sp, json.dumps(cur, indent=2) + "\n" if cur else None)
+            finish_merged(m, ".claude/settings.json", sp, json.dumps(cur, indent=2) + "\n" if cur else None, root)
     jobs = root / "factory/jobs"
     if purge_jobs and jobs.is_dir():
         print("  - factory/jobs/ (--purge-jobs)")
@@ -327,12 +341,17 @@ def uninstall(root, dry, force, purge_jobs):
     print("Listo: el repo volvió a su estado anterior.")
 
 
-def finish_merged(m, rel, path, text):
+def finish_merged(m, rel, path, text, root):
     """Escribe el contenido sin lo nuestro; si el archivo lo creamos nosotros y quedó vacío, lo borra."""
-    if text is None and not m["owned"].get(rel, {}).get("existed", True):
+    info = m["owned"].get(rel, {})
+    if text is None and not info.get("existed", True):
         path.unlink()
+        return
+    bk = root / BK / (info.get("backup") or "-") / rel
+    if text is not None and bk.is_file() and text.rstrip("\r\n") == bk.read_bytes().decode("utf-8").rstrip("\r\n"):
+        shutil.copy2(bk, path)  # solo quedó lo original: devolverlo byte a byte
     else:
-        path.write_text(text or "", encoding="utf-8")
+        path.write_bytes((text or "").encode("utf-8"))
 
 
 def main(argv=None):
