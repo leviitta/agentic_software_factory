@@ -1,3 +1,0 @@
-#!/usr/bin/env bash
-# factory/bin/selftest — prueba end-to-end de la fábrica instalada (repos temporales, agentes falsos).
-exec python3 "$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)/tests/test_factory.py" "$@"

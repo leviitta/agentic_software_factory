@@ -1,24 +1,30 @@
 # agentic_software_factory
 
-Skill que incluye el *Skill Builder v4* (HTML offline) para generar una fábrica de software agéntica.
+Skill para montar una **fábrica de software agéntica** (agentes, orquestador, máquina de estados, guard hooks, tests) en *tu* repo, para Claude Code y/o OpenCode.
 
-## Instalar como skill
+Este repo NO contiene una fábrica ya generada: contiene el generador. Cada persona genera la suya en su proyecto.
+
+## Instalar la skill
 
 ```bash
-# Claude Code
+# Claude Code (global)
 git clone https://github.com/leviitta/agentic_software_factory ~/.claude/skills/agentic-software-factory
 
-# o genérico (~/.agents)
+# OpenCode / otros agentes (~/.agents)
 git clone https://github.com/leviitta/agentic_software_factory ~/.agents/skills/agentic-software-factory
 ```
 
-Luego pide: "usa la skill agentic-software-factory". Ver `SKILL.md`.
+Luego, en tu proyecto, dile al agente: *"usa la skill agentic-software-factory para montar la fábrica"*.
 
-## Regenerar la fábrica (sin navegador)
+## Uso manual (sin agente)
 
 ```bash
-node scripts/generate.js agentic_software_factory_skill_builder_v4.html .   # escribe factory/, .claude/agents, .opencode/agents, .agents/skills
-factory/bin/selftest                                                         # 19 tests e2e
+cd mi-proyecto
+node ~/.claude/skills/agentic-software-factory/scripts/generate.js .   # config por defecto
+factory/bin/selftest                                                    # 19 tests e2e
 ```
 
-Config por defecto del builder (`my-app`, github, dual). Para otra config, ajústala en la UI y exporta el .zip.
+Para una configuración propia (stack, agentes, modelos, políticas) abre
+`agentic_software_factory_skill_builder_v4.html` en el navegador (100 % offline) y exporta el `.zip` o `install-factory.sh`.
+
+Requisitos: Node ≥ 18 (generador), Python ≥ 3.9, bash, git.

@@ -1,5 +1,7 @@
 const fs=require('fs'),path=require('path'),vm=require('vm');
-const [,, html, out]=process.argv;
+// uso: node generate.js [destino=.]   (genera la fábrica en el repo destino; HTML = el de esta skill)
+const html=path.join(__dirname,'..','agentic_software_factory_skill_builder_v4.html');
+const out=path.resolve(process.argv[2]||'.');
 const src=fs.readFileSync(html,'utf8');
 const js=src.slice(src.indexOf('<script>')+8, src.lastIndexOf('</script>'));
 const stub=()=>new Proxy(function(){}, {get:(t,k)=>k===Symbol.toPrimitive?()=>'':stub(),apply:()=>stub(),set:()=>true});
