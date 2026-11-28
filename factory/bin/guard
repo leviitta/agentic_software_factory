@@ -1,3 +1,4 @@
 #!/usr/bin/env bash
 # factory/bin/guard — hook PreToolUse de Claude Code (ver guard.py).
-exec python3 "$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/guard.py"
+for PY in python3 python; do command -v "$PY" >/dev/null 2>&1 && "$PY" -c "" 2>/dev/null && break; done  # Windows: python3 puede ser el stub de la Store
+exec "$PY" "$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/guard.py"
