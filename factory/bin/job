@@ -1,0 +1,3 @@
+#!/usr/bin/env bash
+# factory/bin/job — envoltorio de factory/bin/job.py (stdin llega intacto a Python).
+exec python3 "$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/job.py" "$@"

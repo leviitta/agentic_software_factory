@@ -1,30 +1,41 @@
-# agentic_software_factory
+# Agentic Software Factory
 
-Skill para montar una **fábrica de software agéntica** (agentes, orquestador, máquina de estados, guard hooks, tests) en *tu* repo, para Claude Code y/o OpenCode.
+Fábrica de software agéntica para **Claude Code** y **OpenCode**: un issue entra, pasa por
+intake → spec → implementadores → gate de checks → revisores → aprobador → merge, con estado,
+reintentos, locks y rutas protegidas gestionados por scripts deterministas (Python stdlib), no por el LLM.
 
-Este repo NO contiene una fábrica ya generada: contiene el generador. Cada persona genera la suya en su proyecto.
+## Qué incluye
 
-## Instalar la skill
+| Ruta | Qué es |
+|---|---|
+| `skills/software-factory/` | La skill (`SKILL.md`, `scripts/preflight.sh`, `references/`) que orquesta la fábrica |
+| `factory/` | Runtime: `bin/job.py` (máquina de estados), `bin/guard.py` (hook de alcance), `bin/run.py`, `config.json`, `checks.sh`, tests |
+| `agents/claude/`, `agents/opencode/` | 12 subagentes: intake, spec-writer, 5 implementadores, 4 revisores, approver |
+| `install.sh` | Copia todo al repo destino (con backup y `--dry-run`) |
 
-```bash
-# Claude Code (global)
-git clone https://github.com/leviitta/agentic_software_factory ~/.claude/skills/agentic-software-factory
-
-# OpenCode / otros agentes (~/.agents)
-git clone https://github.com/leviitta/agentic_software_factory ~/.agents/skills/agentic-software-factory
-```
-
-Luego, en tu proyecto, dile al agente: *"usa la skill agentic-software-factory para montar la fábrica"*.
-
-## Uso manual (sin agente)
+## Instalar en tu proyecto
 
 ```bash
-cd mi-proyecto
-node ~/.claude/skills/agentic-software-factory/scripts/generate.js .   # config por defecto
-factory/bin/selftest                                                    # 19 tests e2e
+git clone https://github.com/leviitta/agentic_software_factory
+cd tu-proyecto                      # repo git con al menos un commit
+bash ../agentic_software_factory/install.sh --dry-run    # ver qué haría
+bash ../agentic_software_factory/install.sh              # --harness claude|opencode|dual (default dual)
+factory/bin/selftest                # 19 tests e2e deben pasar
 ```
 
-Para una configuración propia (stack, agentes, modelos, políticas) abre
-`agentic_software_factory_skill_builder_v4.html` en el navegador (100 % offline) y exporta el `.zip` o `install-factory.sh`.
+Instala en tu repo: `factory/`, `.agents/skills/software-factory/` (+ symlink en `.claude/skills/`),
+`.claude/agents/` y/o `.opencode/agents/`, el hook guard en `.claude/settings.json` (merge, sin pisar lo tuyo)
+y líneas en `.gitignore`.
 
-Requisitos: Node ≥ 18 (generador), Python ≥ 3.9, bash, git.
+## Configurar
+
+Edita `factory/config.json` (fuente única): stack y checks, rama base, concurrencia, modelos,
+políticas de riesgo y rutas protegidas. Valida con `factory/bin/job doctor`.
+
+## Usar
+
+Pide a tu agente: *"usa la skill software-factory para procesar este issue"*. El orquestador repite
+`factory/bin/job tick-all` → lanza los subagentes que pide → espera → hasta `done`.
+Modo desatendido: `factory/bin/run`.
+
+Requisitos: Python ≥ 3.9, bash, git (`gh` para modo GitHub).
