@@ -1,0 +1,162 @@
+#!/usr/bin/env python3
+"""Pruebas del instalador: install/uninstall exactos y rollback ante fallos.  python3 tests/test_installer.py"""
+import contextlib
+import io
+import json
+import subprocess
+import sys
+import tempfile
+import unittest
+from pathlib import Path
+from unittest import mock
+
+sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
+from software_factory import cli  # noqa: E402
+
+USER_GITIGNORE = "node_modules/\nfactory/jobs/\n"            # ya trae una de nuestras líneas
+USER_GRAPHIFY = "mi-carpeta/\n"
+USER_SETTINGS = {"permissions": {"allow": ["Bash(ls:*)"]}, "hooks": {"PreToolUse": [{"matcher": "Bash", "hooks": [
+    {"type": "command", "command": "echo mio"}]}]}}
+
+
+def snapshot(root):
+    """Estado completo del repo (sin .git): archivos con contenido, symlinks y directorios."""
+    out = {}
+    for p in sorted(root.rglob("*")):
+        rel = p.relative_to(root)
+        if rel.parts[0] == ".git":
+            continue
+        if p.is_symlink():
+            out[str(rel)] = ("link", str(p.readlink()))
+        elif p.is_dir():
+            out[str(rel)] = ("dir",)
+        else:
+            out[str(rel)] = ("file", p.read_bytes())
+    return out
+
+
+def run(*args):
+    with contextlib.redirect_stdout(io.StringIO()) as out, contextlib.redirect_stderr(io.StringIO()):
+        cli.main(list(args))
+    return out.getvalue()
+
+
+class InstallerTests(unittest.TestCase):
+    def setUp(self):
+        self._t = tempfile.TemporaryDirectory()
+        self.root = Path(self._t.name).resolve()
+        subprocess.run(["git", "init", "-q", str(self.root)], check=True)
+
+    def tearDown(self):
+        self._t.cleanup()
+
+    def seed(self):  # repo con archivos del usuario que la instalación toca
+        (self.root / ".gitignore").write_text(USER_GITIGNORE)
+        (self.root / ".graphifyignore").write_text(USER_GRAPHIFY)
+        (self.root / ".claude").mkdir()
+        (self.root / ".claude/settings.json").write_text(json.dumps(USER_SETTINGS, indent=2) + "\n")
+        (self.root / ".claude/agents").mkdir()
+        (self.root / ".claude/agents/intake.md").write_text("MI AGENTE\n")  # colisión con uno nuestro
+        (self.root / "src").mkdir()
+        (self.root / "src/app.py").write_text("print('hola')\n")
+
+    def test_roundtrip_restores_exact_state(self):
+        self.seed()
+        before = snapshot(self.root)
+        run("install", str(self.root), "--harness", "claude,codex")
+        self.assertTrue((self.root / "factory/bin/job.py").is_file())
+        self.assertNotEqual(snapshot(self.root), before)
+        (self.root / "factory/bin/__pycache__").mkdir()  # lo que deja ejecutar la fábrica
+        (self.root / "factory/bin/__pycache__/job.pyc").write_bytes(b"x")
+        run("uninstall", str(self.root))
+        self.assertEqual(snapshot(self.root), before)
+
+    def test_roundtrip_empty_repo(self):
+        before = snapshot(self.root)
+        run("install", str(self.root), "--harness", "all")
+        run("uninstall", str(self.root))
+        self.assertEqual(snapshot(self.root), before)
+
+    def test_failure_midway_rolls_back(self):
+        self.seed()
+        before = snapshot(self.root)
+        calls = {"n": 0}
+        real = cli.Txn.touch
+
+        def flaky(tx, rel):
+            calls["n"] += 1
+            if calls["n"] == 40:  # a mitad de la copia de archivos
+                raise RuntimeError("boom")
+            return real(tx, rel)
+
+        with mock.patch.object(cli.Txn, "touch", flaky), self.assertRaises(RuntimeError):
+            run("install", str(self.root), "--harness", "all")
+        self.assertGreaterEqual(calls["n"], 40)
+        self.assertEqual(snapshot(self.root), before)
+
+    def test_failure_at_end_rolls_back(self):  # p. ej. falla al escribir settings.json
+        self.seed()
+        before = snapshot(self.root)
+        with mock.patch.object(cli.shutil, "copytree", side_effect=RuntimeError("boom")), \
+                mock.patch.object(Path, "symlink_to", side_effect=OSError("sin privilegio")), \
+                self.assertRaises(RuntimeError):
+            run("install", str(self.root), "--harness", "claude")
+        self.assertEqual(snapshot(self.root), before)
+
+    def test_reinstall_is_idempotent_and_still_uninstalls(self):
+        self.seed()
+        before = snapshot(self.root)
+        run("install", str(self.root), "--harness", "claude")
+        once = snapshot(self.root)
+        run("install", str(self.root), "--harness", "claude")
+        self.assertEqual(snapshot(self.root), once)
+        run("uninstall", str(self.root))
+        self.assertEqual(snapshot(self.root), before)
+
+    def test_adopts_leftovers_of_old_install_without_manifest(self):
+        run("install", str(self.root), "--harness", "claude")
+        (self.root / cli.MANIFEST).unlink()  # como una instalación hecha con la versión anterior
+        run("install", str(self.root), "--harness", "claude")
+        run("uninstall", str(self.root))
+        self.assertFalse((self.root / "factory/bin").exists())
+        self.assertFalse((self.root / ".claude/agents").exists())
+
+    def test_user_edits_are_kept_unless_force(self):
+        run("install", str(self.root), "--harness", "claude")
+        cfg = self.root / "factory/config.json"
+        cfg.write_text(cfg.read_text() + "\n")  # el usuario editó su config
+        run("uninstall", str(self.root))
+        self.assertTrue(cfg.is_file(), "no debe borrar lo que editó el usuario")
+        self.assertFalse((self.root / "factory/bin/job.py").exists())
+        run("uninstall", str(self.root), "--force")
+        self.assertFalse((self.root / "factory").exists())
+
+    def test_jobs_are_kept_unless_purge(self):
+        run("install", str(self.root), "--harness", "claude")
+        job = self.root / "factory/jobs/001/job.json"
+        job.parent.mkdir(parents=True)
+        job.write_text("{}")
+        run("uninstall", str(self.root))
+        self.assertTrue(job.is_file())
+        self.assertFalse((self.root / "factory/bin").exists())
+        run("install", str(self.root), "--harness", "claude")  # con jobs previos
+        run("uninstall", str(self.root), "--purge-jobs")
+        self.assertEqual(list((self.root / "factory").rglob("*")), [])  # factory/ ya existía: solo queda vacío
+
+    def test_dry_run_changes_nothing(self):
+        self.seed()
+        before = snapshot(self.root)
+        run("install", str(self.root), "--dry-run")
+        self.assertEqual(snapshot(self.root), before)
+        run("install", str(self.root))
+        after = snapshot(self.root)
+        run("uninstall", str(self.root), "--dry-run")
+        self.assertEqual(snapshot(self.root), after)
+
+    def test_uninstall_without_install_fails(self):
+        with self.assertRaises(SystemExit):
+            run("uninstall", str(self.root))
+
+
+if __name__ == "__main__":
+    unittest.main(verbosity=2)

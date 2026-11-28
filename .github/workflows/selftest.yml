@@ -23,6 +23,8 @@ jobs:
           git config --global init.defaultBranch main
       - name: perfiles de Codex/Antigravity/Pi sincronizados con agents/claude
         run: python3 scripts/gen_agents.py --check
+      - name: instalador (install/uninstall exactos, rollback)
+        run: python3 tests/test_installer.py
       - name: selftest sobre el código del repo
         run: factory/bin/selftest
       - name: instalar en un repo limpio (empaquetado + instalador) y correr su selftest
