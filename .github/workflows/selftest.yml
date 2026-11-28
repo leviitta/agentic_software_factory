@@ -1,0 +1,31 @@
+name: selftest
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+jobs:
+  selftest:
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        python: ["3.9", "3.12"]   # mínimo soportado (requires-python) y actual
+    steps:
+      - uses: actions/checkout@v4
+      - uses: astral-sh/setup-uv@v5
+        with:
+          python-version: ${{ matrix.python }}
+      - name: git identity (los tests crean repos y commits)
+        run: |
+          git config --global user.name ci
+          git config --global user.email ci@example.com
+          git config --global init.defaultBranch main
+      - name: selftest sobre el código del repo
+        run: factory/bin/selftest
+      - name: instalar en un repo limpio (empaquetado + instalador) y correr su selftest
+        run: |
+          mkdir "$RUNNER_TEMP/target" && cd "$RUNNER_TEMP/target"
+          git init -q && git commit -q --allow-empty -m init
+          uvx --from "$GITHUB_WORKSPACE" software-factory install
+          factory/bin/selftest
