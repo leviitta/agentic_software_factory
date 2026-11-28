@@ -2,6 +2,7 @@
 import argparse
 import filecmp
 import json
+import os
 import shutil
 import subprocess
 import sys
@@ -66,7 +67,13 @@ def main(argv=None):
     for f in sorted(p for p in fac.rglob("*") if p.is_file() and p.suffix != ".pyc"
                     and "__pycache__" not in p.parts and p.name != "graphifyignore"):
         copy(f, f"factory/{f.relative_to(fac).as_posix()}")
-    copy(fac / "graphifyignore", ".graphifyignore")
+    # .graphifyignore suele ser del usuario: solo se añaden las líneas que falten
+    gfi = root / ".graphifyignore"
+    cur = gfi.read_text(encoding="utf-8").splitlines() if gfi.is_file() else []
+    add = [l for l in (fac / "graphifyignore").read_text(encoding="utf-8").splitlines() if l and l not in cur]
+    print(f"  {'~' if cur else '+'} .graphifyignore ({len(add)} línea(s) nuevas)" if add else "  = .graphifyignore")
+    if add and not dry:
+        gfi.write_text("\n".join(cur + add) + "\n", encoding="utf-8")
     tree(SRC / "skills" / "software-factory", ".agents/skills/software-factory")
     for h in chosen:
         tree(SRC / "agents" / h, HARNESSES[h])
@@ -92,8 +99,14 @@ def main(argv=None):
         print("==> Claude Code: symlink de la skill + hook guard (merge en .claude/settings.json)")
         link = root / ".claude/skills/software-factory"
         link.parent.mkdir(parents=True, exist_ok=True)
-        if not link.exists() and not link.is_symlink():
-            link.symlink_to("../../.agents/skills/software-factory")
+        try:
+            if not (link.exists() or link.is_symlink()):
+                link.symlink_to("../../.agents/skills/software-factory")
+            elif not link.is_symlink():
+                raise OSError  # copia de una instalación anterior: refrescar
+        except OSError:  # Windows sin privilegio de symlink: copia
+            shutil.copytree(root / ".agents/skills/software-factory", link, dirs_exist_ok=True)
+            print("  (sin permiso para symlinks: .claude/skills/software-factory es una copia; se refresca al reinstalar)")
         frag = json.loads((root / "factory/hooks/claude-settings.fragment.json").read_text())
         p = root / ".claude/settings.json"
         cur = json.loads(p.read_text()) if p.is_file() and p.read_text().strip() else {}
@@ -108,6 +121,8 @@ def main(argv=None):
     for f in [*(root / "factory/bin").iterdir(), root / "factory/checks.sh", root / "factory/tests/test_factory.py",
               *(root / ".agents/skills/software-factory/scripts").glob("*.sh")]:
         f.chmod(0o755)
+    if os.name == "nt":
+        print("AVISO: factory/bin/job.py usa fcntl y los scripts son bash: en Windows ejecútala desde WSL (o Git Bash no basta por fcntl).")
     print("""Listo. Siguiente:
   1) factory/bin/selftest        # 19 tests e2e
   2) editar factory/config.json  # stack, checks, base branch, modelos, políticas

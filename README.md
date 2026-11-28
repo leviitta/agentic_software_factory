@@ -91,4 +91,6 @@ Un job se detiene en `needs-human` si el riesgo es `high`, toca `auth`/`payments
 o el issue cambió tras el snapshot. Respóndele con `factory/bin/job feedback <id> --file nota.md`,
 `approve <id>` o `reject <id>`. Los artefactos de cada job quedan en `factory/jobs/<id>/` (ignorado por git).
 
+**Windows:** el instalador funciona en PowerShell (sin permiso de symlinks deja una copia de la skill en `.claude/skills/`), pero la fábrica en sí (`job.py` usa `fcntl`, los scripts son bash) solo corre en Linux/macOS o **WSL**. Instálala y úsala desde WSL.
+
 Requisitos: Python ≥ 3.9, bash, git (`gh` para modo GitHub).
