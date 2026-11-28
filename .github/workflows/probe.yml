@@ -1,0 +1,45 @@
+name: probe
+on:
+  push:
+    branches: [worktree-cross-platform]
+
+jobs:
+  windows:
+    runs-on: windows-latest
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v4
+      - uses: astral-sh/setup-uv@v5
+        with:
+          python-version: "3.12"
+      - run: |
+          git config --global user.name ci
+          git config --global user.email ci@example.com
+          git config --global init.defaultBranch main
+      - name: ENV
+        continue-on-error: true
+        run: |
+          which python python3 bash uv git || true
+          python --version; uv --version; bash --version | head -1
+          git config --get core.autocrlf || echo "autocrlf sin definir"
+          file factory/bin/job | head -1
+      - name: A. tests del instalador
+        continue-on-error: true
+        run: uv run --no-project python tests/test_installer.py
+      - name: B. uvx install + uninstall en repo limpio
+        continue-on-error: true
+        run: |
+          mkdir "$RUNNER_TEMP/target" && cd "$RUNNER_TEMP/target"
+          git init -q && git commit -q --allow-empty -m init
+          uvx --from "$GITHUB_WORKSPACE" software-factory install --harness claude --json > out.json
+          cat out.json | head -c 600
+          uvx --from "$GITHUB_WORKSPACE" software-factory uninstall --json
+          git status --porcelain
+      - name: C. factory selftest (bash)
+        continue-on-error: true
+        run: factory/bin/selftest 2>&1 | tail -40
+      - name: D. factory selftest (python directo)
+        continue-on-error: true
+        run: uv run --no-project python factory/tests/test_factory.py 2>&1 | tail -60
