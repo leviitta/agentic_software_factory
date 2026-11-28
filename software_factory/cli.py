@@ -381,7 +381,8 @@ def main(argv=None):
     un.add_argument("--purge-jobs", action="store_true", help="borra factory/jobs/ (historial de jobs)")
     a = ap.parse_args(argv)
     if not a.json:
-        return _run(a)
+        _run(a)
+        return  # el script de consola hace sys.exit(main()): no devolver nada (código 0)
     try:  # modo agente: stdout solo lleva el JSON final; el log humano va a stderr
         with contextlib.redirect_stdout(sys.stderr):
             res = _run(a)

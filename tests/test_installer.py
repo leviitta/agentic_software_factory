@@ -132,6 +132,15 @@ class InstallerTests(unittest.TestCase):
         code, out, _ = call("uninstall", str(self.root), "--json")  # ya no hay nada registrado
         self.assertEqual((code, json.loads(out)["ok"]), (1, False))
 
+    def test_console_script_exit_code_is_zero(self):  # el entry point hace sys.exit(main())
+        code = "import sys; from software_factory.cli import main; sys.exit(main(sys.argv[1:]))"
+        root = Path(cli.__file__).resolve().parent.parent
+        for extra in ([], ["--json"]):
+            r = subprocess.run([sys.executable, "-c", code, "install", str(self.root), "--harness", "claude", *extra],
+                               cwd=root, capture_output=True, text=True)
+            self.assertEqual(r.returncode, 0, r.stderr[-300:])
+            subprocess.run([sys.executable, "-c", code, "uninstall", str(self.root)], cwd=root, check=True, capture_output=True)
+
     def test_roundtrip_empty_repo(self):
         before = snapshot(self.root)
         run("install", str(self.root), "--harness", "all")
