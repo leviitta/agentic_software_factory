@@ -27,8 +27,26 @@ factory/bin/selftest                # 19 tests e2e deben pasar
 Para tener el comando instalado: `uv tool install git+https://github.com/leviitta/agentic_software_factory` y luego `software-factory install`.
 Sin uv: `pipx run --spec git+https://github.com/leviitta/agentic_software_factory software-factory install`, o clonar el repo y `bash install.sh`.
 
+### Agentes soportados
+
+`--harness` acepta una lista (`--harness claude,codex,pi`), `dual` (= claude,opencode, por defecto) o `all`.
+
+| Harness | Skill (`.agents/skills/`) | Subagentes | Estado |
+|---|---|---|---|
+| Claude Code | sí (symlink en `.claude/skills/`) | `.claude/agents/*.md` + hook guard | Probado con agentes falsos |
+| OpenCode | sí | `.opencode/agents/*.md` | Probado con agentes falsos |
+| Codex | sí (lee `.agents/skills/`) | `.codex/agents/*.toml` | **Experimental**: formato y `codex exec` según su documentación; no ejecutado con Codex real |
+| Antigravity | sí (lee `.agents/skills/`) | `.agents/agents/*.md` | **Experimental**: igual; `agy -p --agent` sin acceso verificado fuera del cwd |
+| Pi | sí (lee `.agents/skills/`) | no tiene subagentes nativos: `factory/bin/run` pasa `.pi/agents/<agente>.md` con `--append-system-prompt` | **Experimental**: igual |
+
+Solo Claude Code aplica el hook guard en tiempo real; en los demás el alcance se verifica en el gate y en el chequeo de integridad.
+Con Codex, Antigravity y Pi, orquesta con `factory/bin/run` (el bucle del `SKILL.md` asume el tool de subagentes de Claude Code).
+`config.harness` (lo fija el instalador) elige la plantilla de `runner`; los modelos van en `models_<harness>` (vacío = modelo por defecto del harness: rellénalo si quieres enrutar haiku/sonnet/opus).
+
+Los perfiles de Codex/Antigravity/Pi se derivan de `agents/claude/` con `python3 scripts/gen_agents.py`; el CI falla si están desactualizados.
+
 Instala en tu repo: `factory/`, `.agents/skills/software-factory/` (+ symlink en `.claude/skills/`),
-`.claude/agents/` y/o `.opencode/agents/`, el hook guard en `.claude/settings.json` (merge, sin pisar lo tuyo)
+los agentes del harness elegido, el hook guard en `.claude/settings.json` (merge, sin pisar lo tuyo)
 y líneas en `.gitignore`.
 
 ## Configurar

@@ -521,6 +521,34 @@ class FactoryTests(unittest.TestCase):
             got = jobmod.analyze_tasks(case["tasks"])
             self.assertEqual(got, case["expected"], f"divergencia en oleadas: {case['name']}")
 
+    def test_runner_templates_all_harnesses(self):
+        sys.path.insert(0, str(BIN))
+        import run as runmod
+        sp = {"agent": "reviewer-code", "model": "sonnet", "model_id": "m-1", "cwd": "/wt", "prompt": "haz `x` y \"y\""}
+        for h, tpl in REAL_CFG["runner"].items():
+            cmd, stdin = runmod.build_cmd(tpl, sp, "/p.md", "/repo")
+            self.assertTrue(cmd[0] in ("claude", "opencode", "codex", "agy", "pi"), h)
+            self.assertIn("reviewer-code", " ".join(cmd), h)
+            if "{prompt}" in tpl:
+                self.assertIsNone(stdin, h)
+            if "{model_id}" in tpl:  # modelo configurado -> se pasa; vacío -> se omite el flag
+                self.assertIn("m-1", cmd, h)
+                cmd2, _ = runmod.build_cmd(tpl, {**sp, "model_id": ""}, "/p.md", "/repo")
+                self.assertNotIn("--model", cmd2, h)
+                self.assertEqual(len(cmd2), len(cmd) - 2, h)
+
+    def test_model_for_per_harness(self):
+        sys.path.insert(0, str(BIN))
+        import job as jobmod
+        old = jobmod.CFG
+        try:
+            for h, expected in (("claude", REAL_CFG["models"]["sonnet"]), ("opencode", REAL_CFG["models_opencode"]["sonnet"]),
+                                ("codex", ""), ("pi", ""), ("antigravity", "")):
+                jobmod.CFG = {**REAL_CFG, "harness": h}
+                self.assertEqual(jobmod.model_for("reviewer-code", "sonnet")[1], expected, h)
+        finally:
+            jobmod.CFG = old
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)

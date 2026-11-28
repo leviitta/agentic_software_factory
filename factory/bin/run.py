@@ -38,6 +38,9 @@ def tick_all():
 
 def build_cmd(template, sp, prompt_file, root=""):
     parts = shlex.split(template)
+    if not sp["model_id"]:  # sin modelo configurado para este harness: usa su modelo por defecto
+        parts = [p for i, p in enumerate(parts) if "{model_id}" not in p
+                 and not (i + 1 < len(parts) and "{model_id}" in parts[i + 1])]
     subs = {"agent": sp["agent"], "model": sp["model"], "model_id": sp["model_id"],
             "prompt_file": str(prompt_file), "prompt": sp["prompt"], "cwd": sp["cwd"], "root": str(root)}
     uses_prompt = any("{prompt}" in p for p in parts)
@@ -75,7 +78,7 @@ def main(argv):
     root = repo()
     cfg = json.loads((root / "factory" / "config.json").read_text(encoding="utf-8"))
     harness = cfg.get("harness", "claude")
-    template = cfg["runner"]["opencode" if harness == "opencode" else "claude"]
+    template = cfg["runner"].get(harness) or cfg["runner"]["claude"]  # "dual" ejecuta con Claude
     while True:
         out = tick_all()
         for line in out.get("log", []):
