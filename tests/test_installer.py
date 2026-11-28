@@ -99,6 +99,14 @@ class InstallerTests(unittest.TestCase):
         ga = (Path(cli.__file__).resolve().parent.parent / ".gitattributes").read_text()
         self.assertIn("eol=lf", ga)
 
+    def test_final_git_add_hint_lists_only_installed_paths(self):
+        out = run("install", str(self.root), "--harness", "claude")
+        hint = next(l for l in out.splitlines() if "git add" in l)
+        paths = hint.split("git add ")[1].split(" && ")[0].split()
+        self.assertEqual(paths, ["factory", ".agents", ".claude", ".graphifyignore", ".gitignore"])
+        for p in paths:
+            self.assertTrue((self.root / p).exists(), p)  # git add no fallará por rutas inexistentes
+
     def test_roundtrip_empty_repo(self):
         before = snapshot(self.root)
         run("install", str(self.root), "--harness", "all")
