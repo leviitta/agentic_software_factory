@@ -49,6 +49,21 @@ Instala en tu repo: `factory/`, `.agents/skills/software-factory/` (+ symlink en
 los agentes del harness elegido, el hook guard en `.claude/settings.json` (merge, sin pisar lo tuyo)
 y líneas en `.gitignore`.
 
+### Instalación reversible y desinstalación
+
+- **Si la instalación falla a mitad, se revierte sola**: antes de tocar cada archivo se respalda, y ante cualquier error el repo vuelve exactamente a como estaba.
+- Tus archivos (`.gitignore`, `.graphifyignore`, `.claude/settings.json`) nunca se sobrescriben: solo se añaden las líneas que faltan, y se anotan para poder quitarlas.
+- Lo instalado queda registrado en `.factory-backup/manifest.json` (ignorado por git).
+
+```bash
+software-factory uninstall               # o: uvx --from git+https://github.com/leviitta/agentic_software_factory software-factory uninstall
+software-factory uninstall --dry-run     # ver qué haría
+```
+
+`uninstall` borra lo que instaló, restaura los archivos que reemplazó desde los respaldos y quita solo las líneas/entradas que añadió.
+Conserva (y te lo avisa) los archivos que modificaste tras instalar, p. ej. tu `factory/config.json`: usa `--force` para quitarlos también.
+`factory/jobs/` (historial de jobs) no se toca salvo con `--purge-jobs`.
+
 ## Configurar
 
 Edita `factory/config.json` (fuente única): stack y checks, rama base, concurrencia, modelos,

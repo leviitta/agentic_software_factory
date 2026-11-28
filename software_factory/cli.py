@@ -1,6 +1,11 @@
-"""software-factory install — copia la fábrica al repo git del usuario (port de install.sh)."""
+"""software-factory install|uninstall — instala la fábrica en un repo git y la deshace limpiamente.
+
+Install es transaccional: cada ruta se respalda ANTES de tocarla y, si algo falla, todo se revierte.
+Lo instalado queda en .factory-backup/manifest.json, que es lo que usa uninstall.
+"""
 import argparse
 import filecmp
+import hashlib
 import json
 import os
 import shutil
@@ -12,54 +17,146 @@ from pathlib import Path
 _pkg = Path(__file__).parent
 # wheel: datos en software_factory/data/ ; checkout de desarrollo: raíz del repo
 SRC = _pkg / "data" if (_pkg / "data").is_dir() else _pkg.parent
-# harness -> (perfiles de agente en el paquete, destino en el repo)
+# harness -> destino de los perfiles de agente en el repo
 HARNESSES = {"claude": ".claude/agents", "opencode": ".opencode/agents", "codex": ".codex/agents",
              "antigravity": ".agents/agents", "pi": ".pi/agents"}
 GITIGNORE = ["factory/jobs/", ".factory-backup/", ".worktrees/", "graphify-out/"]
+BK = ".factory-backup"
+MANIFEST = f"{BK}/manifest.json"
+MERGED = {".gitignore", ".graphifyignore", ".claude/settings.json"}  # archivos del usuario donde solo añadimos
 
 
-def main(argv=None):
-    ap = argparse.ArgumentParser(prog="software-factory")
-    sub = ap.add_subparsers(dest="cmd", required=True)
-    ins = sub.add_parser("install", help="instala la fábrica en un repo git")
-    ins.add_argument("dest", nargs="?", default=".")
-    ins.add_argument("--harness", default="dual", metavar="LISTA",
-                     help="coma-separado entre claude,opencode,codex,antigravity,pi; 'dual'=claude,opencode; 'all'=todos")
-    ins.add_argument("--dry-run", action="store_true")
-    a = ap.parse_args(argv)
-    chosen = {"dual": "claude,opencode", "all": ",".join(HARNESSES)}.get(a.harness, a.harness).split(",")
-    if not chosen or any(h not in HARNESSES for h in chosen):
-        sys.exit(f"ERROR: --harness inválido '{a.harness}'. Usa: {', '.join(HARNESSES)}, dual, all")
-    chosen = [h for h in HARNESSES if h in chosen]  # orden estable
+def sha(p):
+    return hashlib.sha256(p.read_bytes()).hexdigest()
 
+
+def remove(p):
+    if p.is_symlink() or p.is_file():
+        p.unlink()
+    elif p.is_dir():
+        shutil.rmtree(p)
+
+
+def restore(src, dst):
+    dst.parent.mkdir(parents=True, exist_ok=True)
+    if src.is_dir() and not src.is_symlink():
+        shutil.copytree(src, dst)
+    else:
+        shutil.copy2(src, dst, follow_symlinks=False)
+
+
+class Txn:
+    """Diario de una corrida de install: permite deshacerla entera."""
+
+    def __init__(self, root, stamp):
+        self.root, self.bk = root, root / BK / stamp
+        self.log = []   # (rel, "created" | "saved")
+        self.dirs = []  # directorios creados (rutas relativas)
+
+    def touch(self, rel):
+        """Llamar ANTES de escribir/crear rel: respalda lo que había o anota que es nuevo."""
+        p = self.root / rel
+        d = p.parent
+        new = []
+        while not d.exists():
+            new.append(d.relative_to(self.root).as_posix())
+            d = d.parent
+        p.parent.mkdir(parents=True, exist_ok=True)
+        self.dirs += [x for x in new if not x.startswith(BK)]
+        if p.is_symlink() or p.exists():
+            restore(p, self.bk / rel)
+            self.log.append((rel, "saved"))
+        else:
+            self.log.append((rel, "created"))
+
+    def undo(self):
+        for rel, kind in reversed(self.log):
+            if kind == "adopted":
+                continue  # ya estaba ahí antes de esta corrida
+            remove(self.root / rel)
+            if kind == "saved":
+                restore(self.bk / rel, self.root / rel)
+        rmdirs(self.root, self.dirs)
+        shutil.rmtree(self.bk, ignore_errors=True)
+        try:
+            (self.root / BK).rmdir()
+        except OSError:
+            pass
+
+
+def rmdirs(root, rels):
+    for rel in sorted(set(rels), key=lambda r: -len(Path(r).parts)):
+        try:
+            (root / rel).rmdir()
+        except OSError:
+            pass  # no vacío o ya no existe
+
+
+def load_manifest(root):
+    p = root / MANIFEST
+    return json.loads(p.read_text(encoding="utf-8")) if p.is_file() else None
+
+
+def git_root(dest):
     try:
-        root = Path(subprocess.check_output(
-            ["git", "-C", a.dest, "rev-parse", "--show-toplevel"], text=True, stderr=subprocess.DEVNULL).strip())
+        return Path(subprocess.check_output(
+            ["git", "-C", dest, "rev-parse", "--show-toplevel"], text=True, stderr=subprocess.DEVNULL).strip())
     except (subprocess.CalledProcessError, FileNotFoundError):
         sys.exit("ERROR: DESTINO debe ser un repo git")
-    backup = root / ".factory-backup" / datetime.now().strftime("%Y%m%d-%H%M%S")
-    dry = a.dry_run
 
-    def copy(src: Path, rel: str):
+
+def install(root, chosen, dry):
+    tx = Txn(root, datetime.now().strftime("%Y%m%d-%H%M%S"))
+    mf = root / MANIFEST
+    old = mf.read_bytes() if mf.is_file() else None
+    try:
+        _install(root, chosen, dry, tx)
+    except BaseException:
+        if not dry:
+            if old is None:
+                remove(mf)
+            else:
+                mf.write_bytes(old)
+            tx.undo()
+            print("ERROR: la instalación falló y se revirtió: el repo quedó como estaba.", file=sys.stderr)
+        raise
+
+
+def _install(root, chosen, dry, tx):
+    added = {"gitignore": [], "graphifyignore": [], "settings": {"hook": False, "allow": []}}
+
+    prev = load_manifest(root)
+
+    def copy(src, rel):
         d = root / rel
         if d.is_file() and filecmp.cmp(src, d, shallow=False):
+            if prev is None and not dry:  # sin manifiesto: restos de una instalación anterior idénticos a los nuestros
+                tx.log.append((rel, "adopted"))
+                tx.dirs += [x.as_posix() for x in Path(rel).parents if x.as_posix() != "."]  # uninstall los quita si quedan vacíos
             return print(f"  = {rel}")
         if rel == "factory/config.json" and d.is_file():
             return print(f"  = {rel} (existente, se conserva)")
         if dry:
             return print(f"  ~ {rel} (se respaldaría)" if d.is_file() else f"  + {rel}")
-        if d.is_file():
-            (backup / rel).parent.mkdir(parents=True, exist_ok=True)
-            shutil.copy2(d, backup / rel)
-            print(f"  ~ {rel} (respaldo en {backup.relative_to(root)})")
-        else:
-            print(f"  + {rel}")
-        d.parent.mkdir(parents=True, exist_ok=True)
+        existed = d.is_file()
+        tx.touch(rel)
+        print(f"  ~ {rel} (respaldo en {tx.bk.relative_to(root)})" if existed else f"  + {rel}")
         shutil.copy2(src, d)
 
-    def tree(src: Path, prefix: str):
+    def tree(src, prefix):
         for f in sorted(p for p in src.rglob("*") if p.is_file() and p.suffix != ".pyc" and "__pycache__" not in p.parts):
             copy(f, f"{prefix}/{f.relative_to(src).as_posix()}")
+
+    def ensure_lines(rel, lines):  # solo añade las líneas que falten; devuelve las añadidas
+        p = root / rel
+        cur = p.read_text(encoding="utf-8").splitlines() if p.is_file() else []
+        add = [l for l in dict.fromkeys(lines) if l and l not in cur]
+        for l in add:
+            print(f"  + {rel}: {l}")
+        if add and not dry:
+            tx.touch(rel)
+            p.write_text("\n".join(cur + add) + "\n", encoding="utf-8")
+        return add
 
     print(f"==> Software Factory → {root} (harness: {', '.join(chosen)})")
     new_cfg = not (root / "factory/config.json").is_file()
@@ -67,27 +164,15 @@ def main(argv=None):
     for f in sorted(p for p in fac.rglob("*") if p.is_file() and p.suffix != ".pyc"
                     and "__pycache__" not in p.parts and p.name != "graphifyignore"):
         copy(f, f"factory/{f.relative_to(fac).as_posix()}")
-    # .graphifyignore suele ser del usuario: solo se añaden las líneas que falten
-    gfi = root / ".graphifyignore"
-    cur = gfi.read_text(encoding="utf-8").splitlines() if gfi.is_file() else []
-    add = [l for l in (fac / "graphifyignore").read_text(encoding="utf-8").splitlines() if l and l not in cur]
-    print(f"  {'~' if cur else '+'} .graphifyignore ({len(add)} línea(s) nuevas)" if add else "  = .graphifyignore")
-    if add and not dry:
-        gfi.write_text("\n".join(cur + add) + "\n", encoding="utf-8")
+    # .graphifyignore y .gitignore suelen ser del usuario: solo se añaden las líneas que falten
+    added["graphifyignore"] = ensure_lines(".graphifyignore", (fac / "graphifyignore").read_text(encoding="utf-8").splitlines())
     tree(SRC / "skills" / "software-factory", ".agents/skills/software-factory")
     for h in chosen:
         tree(SRC / "agents" / h, HARNESSES[h])
-
     print("==> .gitignore")
-    gi = root / ".gitignore"
-    have = gi.read_text().splitlines() if gi.is_file() else []
-    for line in GITIGNORE:
-        if line not in have:
-            print(f"  + .gitignore: {line}")
-            have.append(line)
+    added["gitignore"] = ensure_lines(".gitignore", GITIGNORE)
     if dry:
         return print("Dry-run: nada escrito.")
-    gi.write_text("\n".join(have) + "\n")
 
     if new_cfg:  # el runner usa config.harness; "dual" = Claude + OpenCode (ejecuta con Claude)
         cfgp = root / "factory/config.json"
@@ -97,37 +182,180 @@ def main(argv=None):
         print(f"==> factory/config.json: harness = {cfg['harness']}")
     if "claude" in chosen:
         print("==> Claude Code: symlink de la skill + hook guard (merge en .claude/settings.json)")
-        link = root / ".claude/skills/software-factory"
-        link.parent.mkdir(parents=True, exist_ok=True)
+        rel = ".claude/skills/software-factory"
+        link = root / rel
         try:
             if not (link.exists() or link.is_symlink()):
+                tx.touch(rel)
                 link.symlink_to("../../.agents/skills/software-factory")
             elif not link.is_symlink():
                 raise OSError  # copia de una instalación anterior: refrescar
         except OSError:  # Windows sin privilegio de symlink: copia
+            if not any(r == rel for r, _ in tx.log):
+                tx.touch(rel)
             shutil.copytree(root / ".agents/skills/software-factory", link, dirs_exist_ok=True)
             print("  (sin permiso para symlinks: .claude/skills/software-factory es una copia; se refresca al reinstalar)")
-        frag = json.loads((root / "factory/hooks/claude-settings.fragment.json").read_text())
+        frag = json.loads((root / "factory/hooks/claude-settings.fragment.json").read_text(encoding="utf-8"))
         p = root / ".claude/settings.json"
-        cur = json.loads(p.read_text()) if p.is_file() and p.read_text().strip() else {}
+        cur = json.loads(p.read_text(encoding="utf-8")) if p.is_file() and p.read_text(encoding="utf-8").strip() else {}
         hooks = cur.setdefault("hooks", {}).setdefault("PreToolUse", [])
         if not any("factory/bin/guard" in h.get("command", "") for e in hooks for h in e.get("hooks", [])):
             hooks.extend(frag["hooks"]["PreToolUse"])
+            added["settings"]["hook"] = True
         allow = cur.setdefault("permissions", {}).setdefault("allow", [])
-        allow.extend(r for r in frag["permissions"]["allow"] if r not in allow)
-        p.write_text(json.dumps(cur, indent=2) + "\n")
+        new = [r for r in frag["permissions"]["allow"] if r not in allow]
+        allow.extend(new)
+        added["settings"]["allow"] = new
+        if added["settings"]["hook"] or new:
+            tx.touch(".claude/settings.json")
+            p.write_text(json.dumps(cur, indent=2) + "\n", encoding="utf-8")
 
-    (root / "factory/jobs").mkdir(exist_ok=True)
+    if not (root / "factory/jobs").exists():  # solo como directorio: uninstall nunca borra jobs sin --purge-jobs
+        (root / "factory/jobs").mkdir()
+        tx.dirs.append("factory/jobs")
     for f in [*(root / "factory/bin").iterdir(), root / "factory/checks.sh", root / "factory/tests/test_factory.py",
               *(root / ".agents/skills/software-factory/scripts").glob("*.sh")]:
         f.chmod(0o755)
+
+    # manifiesto (lo último: si falla, también se revierte)
+    m = prev or {"owned": {}, "dirs": [], "added": {"gitignore": [], "graphifyignore": [], "settings": {"hook": False, "allow": []}}}
+    for rel, kind in tx.log:
+        kind = "created" if kind == "adopted" else kind
+        info = m["owned"].setdefault(rel, {"kind": "merged" if rel in MERGED else kind,
+                                           "existed": kind == "saved", "backup": tx.bk.name if kind == "saved" else None})
+        f = root / rel
+        if f.is_file() and not f.is_symlink() and rel not in MERGED:
+            info["sha"] = sha(f)
+    m["dirs"] = sorted(set(m["dirs"]) | set(tx.dirs))
+    a = m["added"]
+    a["gitignore"] += [l for l in added["gitignore"] if l not in a["gitignore"]]
+    a["graphifyignore"] += [l for l in added["graphifyignore"] if l not in a["graphifyignore"]]
+    a["settings"]["hook"] = a["settings"]["hook"] or added["settings"]["hook"]
+    a["settings"]["allow"] += [r for r in added["settings"]["allow"] if r not in a["settings"]["allow"]]
+    text = json.dumps(m, indent=2, ensure_ascii=False) + "\n"
+    mf = root / MANIFEST
+    if not (mf.is_file() and mf.read_text(encoding="utf-8") == text):
+        mf.parent.mkdir(parents=True, exist_ok=True)
+        mf.write_text(text, encoding="utf-8")
+
     if os.name == "nt":
         print("AVISO: factory/bin/job.py usa fcntl y los scripts son bash: en Windows ejecútala desde WSL (o Git Bash no basta por fcntl).")
     print("""Listo. Siguiente:
-  1) factory/bin/selftest        # 19 tests e2e
+  1) factory/bin/selftest        # tests e2e
   2) editar factory/config.json  # stack, checks, base branch, modelos, políticas
   3) factory/bin/job doctor
-  4) git add factory .agents .claude .opencode .codex .pi .graphifyignore .gitignore && git commit -m 'Add software factory'""")
+  4) git add factory .agents .claude .opencode .codex .pi .graphifyignore .gitignore && git commit -m 'Add software factory'
+Para deshacerlo: software-factory uninstall""")
+
+
+def uninstall(root, dry, force, purge_jobs):
+    m = load_manifest(root)
+    if not m:
+        sys.exit("ERROR: no hay una instalación registrada (.factory-backup/manifest.json).")
+    print(f"==> Desinstalando la fábrica de {root}" + (" (dry-run)" if dry else ""))
+    kept = {}
+    for rel, info in reversed(list(m["owned"].items())):
+        p = root / rel
+        if info["kind"] == "merged":
+            continue
+        if not (p.exists() or p.is_symlink()):
+            if info["kind"] == "saved" and not dry:  # el usuario lo borró: devolver el original
+                restore(root / BK / info["backup"] / rel, p)
+                print(f"  ↺ {rel} (original restaurado)")
+            continue
+        if info.get("sha") and p.is_file() and sha(p) != info["sha"] and not force:
+            print(f"  ! {rel} (modificado por ti: se conserva; usa --force para quitarlo)")
+            kept[rel] = info
+            continue
+        print(f"  - {rel}" + (f" (restaura el original)" if info["kind"] == "saved" else ""))
+        if dry:
+            continue
+        remove(p)
+        if info["kind"] == "saved":
+            restore(root / BK / info["backup"] / rel, p)
+    a = m["added"]
+    for rel, lines in ((".gitignore", a["gitignore"]), (".graphifyignore", a["graphifyignore"])):
+        p = root / rel
+        if not lines or not p.is_file():
+            continue
+        cur = p.read_text(encoding="utf-8").splitlines()
+        left = [l for l in cur if l not in lines]
+        print(f"  - {rel}: {len(cur) - len(left)} línea(s)")
+        if not dry:
+            finish_merged(m, rel, p, "\n".join(left) + "\n" if left else None)
+    sp = root / ".claude/settings.json"
+    if sp.is_file() and (a["settings"]["hook"] or a["settings"]["allow"]):
+        cur = json.loads(sp.read_text(encoding="utf-8") or "{}")
+        pre = cur.get("hooks", {}).get("PreToolUse", [])
+        if a["settings"]["hook"]:
+            pre[:] = [e for e in pre if not any("factory/bin/guard" in h.get("command", "") for h in e.get("hooks", []))]
+        allow = cur.get("permissions", {}).get("allow", [])
+        allow[:] = [r for r in allow if r not in a["settings"]["allow"]]
+        for parent, key in ((cur.get("hooks", {}), "PreToolUse"), (cur.get("permissions", {}), "allow")):
+            if key in parent and not parent[key]:
+                del parent[key]
+        for key in ("hooks", "permissions"):
+            if key in cur and not cur[key]:
+                del cur[key]
+        print("  - .claude/settings.json: hook guard y permisos de la fábrica")
+        if not dry:
+            finish_merged(m, ".claude/settings.json", sp, json.dumps(cur, indent=2) + "\n" if cur else None)
+    jobs = root / "factory/jobs"
+    if purge_jobs and jobs.is_dir():
+        print("  - factory/jobs/ (--purge-jobs)")
+        if not dry:
+            shutil.rmtree(jobs)
+    elif jobs.is_dir() and any(jobs.iterdir()):
+        print("  ! factory/jobs/ tiene jobs: se conserva (usa --purge-jobs para borrarlo)")
+    if dry:
+        return print("Dry-run: nada cambió.")
+    for pc in (root / "factory").rglob("__pycache__"):  # lo genera Python al ejecutar la fábrica
+        shutil.rmtree(pc, ignore_errors=True)
+    rmdirs(root, m["dirs"])
+    if kept:
+        m["owned"] = kept
+        m["dirs"] = [d for d in m["dirs"] if (root / d).exists()]
+        (root / MANIFEST).write_text(json.dumps(m, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
+        return print(f"Listo, salvo {len(kept)} archivo(s) modificados por ti (el manifiesto los conserva).")
+    for b in {i["backup"] for i in m["owned"].values() if i.get("backup")}:
+        shutil.rmtree(root / BK / b, ignore_errors=True)
+    remove(root / MANIFEST)
+    try:
+        (root / BK).rmdir()
+    except OSError:
+        print(f"  (queda {BK}/ con respaldos de corridas anteriores: bórralo si ya no los necesitas)")
+    print("Listo: el repo volvió a su estado anterior.")
+
+
+def finish_merged(m, rel, path, text):
+    """Escribe el contenido sin lo nuestro; si el archivo lo creamos nosotros y quedó vacío, lo borra."""
+    if text is None and not m["owned"].get(rel, {}).get("existed", True):
+        path.unlink()
+    else:
+        path.write_text(text or "", encoding="utf-8")
+
+
+def main(argv=None):
+    ap = argparse.ArgumentParser(prog="software-factory")
+    sub = ap.add_subparsers(dest="cmd", required=True)
+    ins = sub.add_parser("install", help="instala la fábrica en un repo git (revierte todo si algo falla)")
+    ins.add_argument("dest", nargs="?", default=".")
+    ins.add_argument("--harness", default="dual", metavar="LISTA",
+                     help="coma-separado entre claude,opencode,codex,antigravity,pi; 'dual'=claude,opencode; 'all'=todos")
+    ins.add_argument("--dry-run", action="store_true")
+    un = sub.add_parser("uninstall", help="deshace la instalación y restaura los archivos originales")
+    un.add_argument("dest", nargs="?", default=".")
+    un.add_argument("--dry-run", action="store_true")
+    un.add_argument("--force", action="store_true", help="quita también los archivos que modificaste")
+    un.add_argument("--purge-jobs", action="store_true", help="borra factory/jobs/ (historial de jobs)")
+    a = ap.parse_args(argv)
+    root = git_root(a.dest)
+    if a.cmd == "uninstall":
+        return uninstall(root, a.dry_run, a.force, a.purge_jobs)
+    chosen = {"dual": "claude,opencode", "all": ",".join(HARNESSES)}.get(a.harness, a.harness).split(",")
+    if not chosen or any(h not in HARNESSES for h in chosen):
+        sys.exit(f"ERROR: --harness inválido '{a.harness}'. Usa: {', '.join(HARNESSES)}, dual, all")
+    install(root, [h for h in HARNESSES if h in chosen], a.dry_run)  # orden estable
 
 
 if __name__ == "__main__":
