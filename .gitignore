@@ -1,0 +1,6 @@
+.headroom/
+__pycache__/
+*.pyc
+.factory-backup/
+.worktrees/
+factory/jobs/
