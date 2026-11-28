@@ -74,7 +74,7 @@ class Txn:
             if kind == "adopted":
                 continue  # ya estaba ahí antes de esta corrida
             remove(self.root / rel)
-            if kind == "saved":
+            if kind in ("saved", "replaced"):
                 restore(self.bk / rel, self.root / rel)
         rmdirs(self.root, self.dirs)
         shutil.rmtree(self.bk, ignore_errors=True)
@@ -136,6 +136,14 @@ def _install(root, chosen, dry, tx):
             return print(f"  = {rel}")
         if rel == "factory/config.json" and d.is_file():
             return print(f"  = {rel} (existente, se conserva)")
+        if prev is None and d.is_file() and d.read_bytes().replace(b"\r\n", b"\n") == src.read_bytes().replace(b"\r\n", b"\n"):
+            if dry:
+                return print(f"  ~ {rel} (resto de una instalación anterior con CRLF: se corrige a LF)")
+            tx.touch(rel)  # respaldo solo para el rollback; no cuenta como archivo del usuario
+            tx.log[-1] = (rel, "replaced")
+            tx.dirs += [x.as_posix() for x in Path(rel).parents if x.as_posix() != "."]
+            print(f"  ~ {rel} (resto de una instalación anterior con CRLF: se corrige a LF)")
+            return shutil.copy2(src, d)
         if dry:
             return print(f"  ~ {rel} (se respaldaría)" if d.is_file() else f"  + {rel}")
         existed = d.is_file()
@@ -223,7 +231,7 @@ def _install(root, chosen, dry, tx):
     # manifiesto (lo último: si falla, también se revierte)
     m = prev or {"owned": {}, "dirs": [], "added": {"gitignore": [], "graphifyignore": [], "settings": {"hook": False, "allow": []}}}
     for rel, kind in tx.log:
-        kind = "created" if kind == "adopted" else kind
+        kind = "created" if kind in ("adopted", "replaced") else kind
         info = m["owned"].setdefault(rel, {"kind": "merged" if rel in MERGED else kind,
                                            "existed": kind == "saved", "backup": tx.bk.name if kind == "saved" else None})
         f = root / rel
@@ -235,6 +243,9 @@ def _install(root, chosen, dry, tx):
     a["graphifyignore"] += [l for l in added["graphifyignore"] if l not in a["graphifyignore"]]
     a["settings"]["hook"] = a["settings"]["hook"] or added["settings"]["hook"]
     a["settings"]["allow"] += [r for r in added["settings"]["allow"] if r not in a["settings"]["allow"]]
+    for rel, kind in tx.log:  # los respaldos de "replaced" eran solo para el rollback
+        if kind == "replaced":
+            remove(tx.bk / rel)
     text = json.dumps(m, indent=2, ensure_ascii=False) + "\n"
     mf = root / MANIFEST
     if not (mf.is_file() and mf.read_text(encoding="utf-8") == text):

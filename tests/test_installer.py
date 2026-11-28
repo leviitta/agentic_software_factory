@@ -85,6 +85,20 @@ class InstallerTests(unittest.TestCase):
         after = snapshot(self.root)
         self.assertEqual(after, before)  # byte a byte, también sin salto de línea final
 
+    def test_old_crlf_leftovers_are_fixed_and_removed(self):
+        run("install", str(self.root), "--harness", "claude")
+        (self.root / cli.MANIFEST).unlink()
+        for f in (self.root / "factory/bin").glob("*"):  # como los dejó una instalación hecha desde Windows
+            f.write_bytes(f.read_bytes().replace(b"\n", b"\r\n"))
+        run("install", str(self.root), "--harness", "claude")
+        self.assertNotIn(b"\r\n", (self.root / "factory/bin/guard").read_bytes())
+        run("uninstall", str(self.root))
+        self.assertFalse((self.root / "factory/bin").exists())
+
+    def test_repo_forces_lf(self):
+        ga = (Path(cli.__file__).resolve().parent.parent / ".gitattributes").read_text()
+        self.assertIn("eol=lf", ga)
+
     def test_roundtrip_empty_repo(self):
         before = snapshot(self.root)
         run("install", str(self.root), "--harness", "all")
