@@ -4,6 +4,28 @@ Fábrica de software agéntica para **Claude Code** y **OpenCode**: un issue ent
 intake → spec → implementadores → gate de checks → revisores → aprobador → merge, con estado,
 reintentos, locks y rutas protegidas gestionados por scripts deterministas (Python stdlib), no por el LLM.
 
+## Para agentes: instalar esta fábrica en un proyecto
+
+Si eres un agente (Claude Code, Codex, OpenCode, Antigravity, Pi…) y el usuario te pidió instalar la fábrica, sigue esto. Es no interactivo: nunca pregunta nada.
+
+1. **Requisitos:** el proyecto debe ser un repo git (si no lo es, pregunta al usuario antes de `git init`) y debe haber `uv` (`uv --version`). Sin uv: `pipx run --spec git+https://github.com/leviitta/agentic_software_factory software-factory …`, o clona este repo y usa `bash install.sh …`. En Windows, hazlo desde WSL.
+2. **Elige el harness tú mismo:** el agente en el que estás corriendo (`claude`, `codex`, `opencode`, `antigravity` o `pi`). No uses el valor por defecto (`dual`). Pregunta solo si el usuario quiere más de uno (`--harness claude,codex`).
+3. **Ensaya y luego instala** (`--json`: stdout es un único JSON, el log humano va a stderr):
+
+   ```bash
+   SF="uvx --from git+https://github.com/leviitta/agentic_software_factory software-factory"
+   $SF install --harness <tu-harness> --dry-run --json   # no escribe nada
+   $SF install --harness <tu-harness> --json
+   ```
+
+   Respuesta: `{"ok": true, "action": "install", "changed": [...], "next_steps": [{"run": "...", "why": "..."}]}`. Con `ok: false` el campo `error` dice qué falló y **no queda nada a medias** (rollback automático): corrige la causa, no reintentes en bucle. Código de salida 0 = ok, 1 = error.
+4. **Adapta la configuración al proyecto** (los valores por defecto son genéricos: stack Python, `my-app`):
+   - `factory/checks.sh`: pon los comandos reales de lint, typecheck y tests de ESTE proyecto.
+   - `factory/config.json`: `project`, `mode` (`github` usa issues y `gh`; `local` lee `factory/backlog.md`, que debes crear), `base_branch`, `remote` y `commands.bootstrap` (instalación de dependencias).
+5. **Verifica:** `factory/bin/selftest` debe terminar en `OK` y `factory/bin/job doctor` no debe mostrar `ERROR` (los `WARN` solo se informan).
+6. **Pide permiso al usuario antes de** hacer `git commit`/`push` de lo instalado o usar `uninstall --force` / `--purge-jobs`. El commit es necesario para que los worktrees de la fábrica incluyan `factory/`.
+7. **Deshacer:** `$SF uninstall --json` (primero `--dry-run`). Conserva lo que el usuario modificó.
+
 ## Qué incluye
 
 | Ruta | Qué es |
