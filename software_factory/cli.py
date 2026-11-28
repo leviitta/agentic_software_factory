@@ -1,0 +1,106 @@
+"""software-factory install — copia la fábrica al repo git del usuario (port de install.sh)."""
+import argparse
+import filecmp
+import json
+import shutil
+import subprocess
+import sys
+from datetime import datetime
+from pathlib import Path
+
+_pkg = Path(__file__).parent
+# wheel: datos en software_factory/data/ ; checkout de desarrollo: raíz del repo
+SRC = _pkg / "data" if (_pkg / "data").is_dir() else _pkg.parent
+GITIGNORE = ["factory/jobs/", ".factory-backup/", ".worktrees/", "graphify-out/"]
+
+
+def main(argv=None):
+    ap = argparse.ArgumentParser(prog="software-factory")
+    sub = ap.add_subparsers(dest="cmd", required=True)
+    ins = sub.add_parser("install", help="instala la fábrica en un repo git")
+    ins.add_argument("dest", nargs="?", default=".")
+    ins.add_argument("--harness", choices=["claude", "opencode", "dual"], default="dual")
+    ins.add_argument("--dry-run", action="store_true")
+    a = ap.parse_args(argv)
+
+    try:
+        root = Path(subprocess.check_output(
+            ["git", "-C", a.dest, "rev-parse", "--show-toplevel"], text=True, stderr=subprocess.DEVNULL).strip())
+    except (subprocess.CalledProcessError, FileNotFoundError):
+        sys.exit("ERROR: DESTINO debe ser un repo git")
+    backup = root / ".factory-backup" / datetime.now().strftime("%Y%m%d-%H%M%S")
+    dry = a.dry_run
+
+    def copy(src: Path, rel: str):
+        d = root / rel
+        if d.is_file() and filecmp.cmp(src, d, shallow=False):
+            return print(f"  = {rel}")
+        if rel == "factory/config.json" and d.is_file():
+            return print(f"  = {rel} (existente, se conserva)")
+        if dry:
+            return print(f"  ~ {rel} (se respaldaría)" if d.is_file() else f"  + {rel}")
+        if d.is_file():
+            (backup / rel).parent.mkdir(parents=True, exist_ok=True)
+            shutil.copy2(d, backup / rel)
+            print(f"  ~ {rel} (respaldo en {backup.relative_to(root)})")
+        else:
+            print(f"  + {rel}")
+        d.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copy2(src, d)
+
+    def tree(src: Path, prefix: str):
+        for f in sorted(p for p in src.rglob("*") if p.is_file() and p.suffix != ".pyc" and "__pycache__" not in p.parts):
+            copy(f, f"{prefix}/{f.relative_to(src).as_posix()}")
+
+    print(f"==> Software Factory → {root} (harness: {a.harness})")
+    fac = SRC / "factory"
+    for f in sorted(p for p in fac.rglob("*") if p.is_file() and p.suffix != ".pyc"
+                    and "__pycache__" not in p.parts and p.name != "graphifyignore"):
+        copy(f, f"factory/{f.relative_to(fac).as_posix()}")
+    copy(fac / "graphifyignore", ".graphifyignore")
+    tree(SRC / "skills" / "software-factory", ".agents/skills/software-factory")
+    if a.harness != "opencode":
+        tree(SRC / "agents" / "claude", ".claude/agents")
+    if a.harness != "claude":
+        tree(SRC / "agents" / "opencode", ".opencode/agents")
+
+    print("==> .gitignore")
+    gi = root / ".gitignore"
+    have = gi.read_text().splitlines() if gi.is_file() else []
+    for line in GITIGNORE:
+        if line not in have:
+            print(f"  + .gitignore: {line}")
+            have.append(line)
+    if dry:
+        return print("Dry-run: nada escrito.")
+    gi.write_text("\n".join(have) + "\n")
+
+    if a.harness != "opencode":
+        print("==> Claude Code: symlink de la skill + hook guard (merge en .claude/settings.json)")
+        link = root / ".claude/skills/software-factory"
+        link.parent.mkdir(parents=True, exist_ok=True)
+        if not link.exists() and not link.is_symlink():
+            link.symlink_to("../../.agents/skills/software-factory")
+        frag = json.loads((root / "factory/hooks/claude-settings.fragment.json").read_text())
+        p = root / ".claude/settings.json"
+        cur = json.loads(p.read_text()) if p.is_file() and p.read_text().strip() else {}
+        hooks = cur.setdefault("hooks", {}).setdefault("PreToolUse", [])
+        if not any("factory/bin/guard" in h.get("command", "") for e in hooks for h in e.get("hooks", [])):
+            hooks.extend(frag["hooks"]["PreToolUse"])
+        allow = cur.setdefault("permissions", {}).setdefault("allow", [])
+        allow.extend(r for r in frag["permissions"]["allow"] if r not in allow)
+        p.write_text(json.dumps(cur, indent=2) + "\n")
+
+    (root / "factory/jobs").mkdir(exist_ok=True)
+    for f in (root / "factory/bin").iterdir():
+        f.chmod(0o755)
+    (root / "factory/checks.sh").chmod(0o755)
+    print("""Listo. Siguiente:
+  1) factory/bin/selftest        # 19 tests e2e
+  2) editar factory/config.json  # stack, checks, base branch, modelos, políticas
+  3) factory/bin/job doctor
+  4) git add factory .agents .claude .opencode .graphifyignore .gitignore && git commit -m 'Add software factory'""")
+
+
+if __name__ == "__main__":
+    main()

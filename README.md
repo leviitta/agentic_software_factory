@@ -15,13 +15,17 @@ reintentos, locks y rutas protegidas gestionados por scripts deterministas (Pyth
 
 ## Instalar en tu proyecto
 
+Con [uv](https://docs.astral.sh/uv/) (recomendado, nada que clonar):
+
 ```bash
-git clone https://github.com/leviitta/agentic_software_factory
-cd tu-proyecto                      # repo git con al menos un commit
-bash ../agentic_software_factory/install.sh --dry-run    # ver qué haría
-bash ../agentic_software_factory/install.sh              # --harness claude|opencode|dual (default dual)
+cd tu-proyecto                      # repo git
+uvx --from git+https://github.com/leviitta/agentic_software_factory software-factory install --dry-run   # ver qué haría
+uvx --from git+https://github.com/leviitta/agentic_software_factory software-factory install             # --harness claude|opencode|dual (default dual)
 factory/bin/selftest                # 19 tests e2e deben pasar
 ```
+
+Para tener el comando instalado: `uv tool install git+https://github.com/leviitta/agentic_software_factory` y luego `software-factory install`.
+Sin uv: `pipx run --spec git+https://github.com/leviitta/agentic_software_factory software-factory install`, o clonar el repo y `bash install.sh`.
 
 Instala en tu repo: `factory/`, `.agents/skills/software-factory/` (+ symlink en `.claude/skills/`),
 `.claude/agents/` y/o `.opencode/agents/`, el hook guard en `.claude/settings.json` (merge, sin pisar lo tuyo)
