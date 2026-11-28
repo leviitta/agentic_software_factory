@@ -69,7 +69,7 @@ echo "checks ok ($FACTORY_JOB builder=$FACTORY_PORT_BUILDER)"
 
 
 def sh(cmd, cwd, check=True, input=None, env=None):
-    r = subprocess.run(cmd, cwd=cwd, capture_output=True, text=True, input=input, env=env)
+    r = subprocess.run(cmd, cwd=cwd, capture_output=True, text=True, encoding="utf-8", errors="replace", input=input, env=env)
     if check and r.returncode != 0:
         raise AssertionError(f"{cmd} -> {r.returncode}\n{r.stdout}\n{r.stderr}")
     return r
@@ -118,9 +118,11 @@ class Factory:
         self.ghstate = self.tmp / "gh.json"
         fakebin = self.tmp / "fakebin"
         fakebin.mkdir()
-        (fakebin / "gh").write_text(FAKE_GH)
+        (fakebin / "gh").write_text(FAKE_GH, encoding="utf-8")
         (fakebin / "gh").chmod(0o755)
-        self.env["PATH"] = f"{fakebin}:{self.env['PATH']}"
+        if os.name == "nt":  # sin shebang: gh.cmd lanza el gh falso con este mismo Python
+            (fakebin / "gh.cmd").write_text(f'@echo off\r\n"{sys.executable}" "%~dp0gh" %*\r\n', encoding="utf-8")
+        self.env["PATH"] = f"{fakebin}{os.pathsep}{self.env['PATH']}"
         self.env["FAKE_GH_STATE"] = str(self.ghstate)
         self.ghstate.write_text(json.dumps({"issues": {str(i["number"]): {"state": "OPEN", "comments": [], **i} for i in (issues or [])},
                                             "prs": {}, "next_pr": 100}))
@@ -347,7 +349,7 @@ class FactoryTests(unittest.TestCase):
 
         def impl(fx, sp, out):
             fx.fulfill(sp, {})
-            out.write_text("﻿\n**STATUS: READY**\n")
+            out.write_text("﻿\n**STATUS: READY**\n", encoding="utf-8")
             return True
         f.drive({"backend-implementer": impl, "reviewer-code": "## verdict:pass\n", "approver": "`APPROVE`\n"})
         self.assertEqual(f.load(f.jobs()[0])["stage"], "merged")

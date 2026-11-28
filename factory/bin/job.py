@@ -58,8 +58,16 @@ def now():
     return datetime.now(timezone.utc).isoformat(timespec="seconds")
 
 
+for _s in (sys.stdin, sys.stdout, sys.stderr):  # Windows usa cp1252 por defecto: el estado y los mensajes son UTF-8
+    if hasattr(_s, "reconfigure"):
+        _s.reconfigure(encoding="utf-8", errors="replace")
+
+
 def run(cmd, cwd=None, check=True, input=None, timeout=None, env=None):
-    res = subprocess.run(cmd, cwd=cwd, input=input, capture_output=True, text=True,
+    if os.name == "nt" and cmd and not any(c in str(cmd[0]) for c in "/\\"):  # CreateProcess no resuelve gh.cmd/.bat
+        found = shutil.which(str(cmd[0]), path=(env or os.environ).get("PATH"))
+        cmd = [found or cmd[0], *cmd[1:]]
+    res = subprocess.run(cmd, cwd=cwd, input=input, capture_output=True, text=True, encoding="utf-8", errors="replace",
                          timeout=timeout, env=env)
     if check and res.returncode != 0:
         raise RuntimeError(f"{' '.join(map(str, cmd))} -> exit {res.returncode}: "

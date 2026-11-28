@@ -19,6 +19,10 @@ import subprocess
 import sys
 from pathlib import Path
 
+for _s in (sys.stdin, sys.stdout, sys.stderr):  # Windows usa cp1252 por defecto
+    if hasattr(_s, "reconfigure"):
+        _s.reconfigure(encoding="utf-8", errors="replace")
+
 SCRIPT_OWNED = {"job.json", "gate.json", "checks.md", "checks.log", "build.md",
                 "merge-checks.md", "merge-checks.log", "human-approval.md",
                 "needs-human.md", "issue.md", "tasks-errors.md", "active-locks.json", "merge.md"}
@@ -52,7 +56,7 @@ def repo_root(cwd):
     env = os.environ.get("CLAUDE_PROJECT_DIR")
     try:
         common = subprocess.run(["git", "rev-parse", "--path-format=absolute", "--git-common-dir"],
-                                cwd=cwd, capture_output=True, text=True, check=True).stdout.strip()
+                                cwd=cwd, capture_output=True, text=True, encoding="utf-8", errors="replace", check=True).stdout.strip()
         return Path(common).resolve().parent
     except Exception:
         return Path(env).resolve() if env else None
