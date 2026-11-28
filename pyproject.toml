@@ -1,0 +1,21 @@
+[project]
+name = "software-factory"
+version = "0.1.0"
+description = "Agentic Software Factory para Claude Code y OpenCode: instalador de la fábrica, skill y subagentes."
+readme = "README.md"
+requires-python = ">=3.9"
+
+[project.scripts]
+software-factory = "software_factory.cli:main"
+
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+
+[tool.hatch.build.targets.wheel]
+packages = ["software_factory"]
+
+[tool.hatch.build.targets.wheel.force-include]
+"factory" = "software_factory/data/factory"
+"agents" = "software_factory/data/agents"
+"skills" = "software_factory/data/skills"
