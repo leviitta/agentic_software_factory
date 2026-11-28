@@ -38,8 +38,39 @@ políticas de riesgo y rutas protegidas. Valida con `factory/bin/job doctor`.
 
 ## Usar
 
-Pide a tu agente: *"usa la skill software-factory para procesar este issue"*. El orquestador repite
-`factory/bin/job tick-all` → lanza los subagentes que pide → espera → hasta `done`.
-Modo desatendido: `factory/bin/run`.
+Primero: `factory/bin/job doctor` (valida entorno y `config.json`) y `git commit` de lo instalado.
+La fábrica trabaja sobre issues de GitHub con la etiqueta `factory` (`"mode": "github"`, requiere `gh` autenticado)
+o sobre `factory/backlog.md` (`"mode": "local"`).
+
+### Con un agente (Claude Code / OpenCode)
+
+La skill `software-factory` expone estos comandos:
+
+| Comando | Qué hace |
+|---|---|
+| `/factory run` | Procesa los issues etiquetados `factory` |
+| `/factory run <n>` | Procesa solo el issue `n` |
+| `/factory status` | Cola y resumen de jobs |
+| `/factory feedback <id> <texto>` | Devuelve un job en `needs-human` a build con tus comentarios |
+| `/factory approve <id>` | Aprobación humana → merge (solo si lo pides tú) |
+| `/factory reject <id> [motivo]` | Rechaza el job |
+
+El agente solo orquesta: repite `factory/bin/job tick-all` → lanza los subagentes que pida → espera → hasta `done`.
+Las transiciones las decide `job.py`, no el LLM.
+
+### Sin LLM orquestador
+
+```bash
+factory/bin/job create 42      # crea el job del issue #42 (o "título" en modo local)
+factory/bin/run                # drena la cola lanzando los subagentes con la plantilla de config.runner
+factory/bin/run --once         # una sola vuelta
+factory/bin/job summary        # estado de todos los jobs
+```
+
+### Cuándo interviene una persona
+
+Un job se detiene en `needs-human` si el riesgo es `high`, toca `auth`/`payments`, agota rondas o reintentos,
+o el issue cambió tras el snapshot. Respóndele con `factory/bin/job feedback <id> --file nota.md`,
+`approve <id>` o `reject <id>`. Los artefactos de cada job quedan en `factory/jobs/<id>/` (ignorado por git).
 
 Requisitos: Python ≥ 3.9, bash, git (`gh` para modo GitHub).
