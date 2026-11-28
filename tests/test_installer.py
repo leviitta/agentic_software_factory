@@ -71,6 +71,20 @@ class InstallerTests(unittest.TestCase):
         run("uninstall", str(self.root))
         self.assertEqual(snapshot(self.root), before)
 
+    def test_crlf_and_lf_files_keep_their_bytes(self):
+        crlf = "# mio\r\nnode_modules/\r\nsin-salto"  # CRLF y sin salto final
+        (self.root / ".gitignore").write_bytes(crlf.encode())
+        (self.root / ".graphifyignore").write_bytes(b"a/\nb/\n")
+        before = snapshot(self.root)
+        run("install", str(self.root), "--harness", "claude")
+        gi = (self.root / ".gitignore").read_bytes()
+        self.assertTrue(gi.startswith(crlf.encode() + b"\r\n"), "las líneas originales no se tocan")
+        self.assertNotIn(b"\n", gi.replace(b"\r\n", b""), "lo añadido usa el mismo fin de línea")
+        self.assertTrue((self.root / ".graphifyignore").read_bytes().startswith(b"a/\nb/\n"))
+        run("uninstall", str(self.root))
+        after = snapshot(self.root)
+        self.assertEqual(after, before)  # byte a byte, también sin salto de línea final
+
     def test_roundtrip_empty_repo(self):
         before = snapshot(self.root)
         run("install", str(self.root), "--harness", "all")
