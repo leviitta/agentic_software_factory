@@ -254,11 +254,12 @@ def _install(root, chosen, dry, tx):
 
     if os.name == "nt":
         print("AVISO: factory/bin/job.py usa fcntl y los scripts son bash: en Windows ejecútala desde WSL (o Git Bash no basta por fcntl).")
-    print("""Listo. Siguiente:
+    add = " ".join(dict.fromkeys(["factory", ".agents", *(HARNESSES[h].split("/")[0] for h in chosen), ".graphifyignore", ".gitignore"]))
+    print(f"""Listo. Siguiente:
   1) factory/bin/selftest        # tests e2e
   2) editar factory/config.json  # stack, checks, base branch, modelos, políticas
   3) factory/bin/job doctor
-  4) git add factory .agents .claude .opencode .codex .pi .graphifyignore .gitignore && git commit -m 'Add software factory'
+  4) git add {add} && git commit -m 'Add software factory'
 Para deshacerlo: software-factory uninstall""")
 
 
