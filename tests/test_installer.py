@@ -107,6 +107,29 @@ class InstallerTests(unittest.TestCase):
         for p in paths:
             self.assertTrue((self.root / p).exists(), p)  # git add no fallará por rutas inexistentes
 
+    def test_init_detects_stack_and_writes(self):
+        with self.assertRaises(SystemExit):  # sin fábrica instalada
+            run("init", str(self.root))
+        run("install", str(self.root), "--harness", "claude")
+        with self.assertRaises(SystemExit):  # stack desconocido
+            run("init", str(self.root))
+        (self.root / "package.json").write_text('{"scripts":{"lint":"x","test":"y","test:e2e":"z"}}')
+        (self.root / "pnpm-lock.yaml").write_text("")
+        cfg0 = (self.root / "factory/config.json").read_bytes()
+        out = run("init", str(self.root))
+        self.assertIn("pnpm lint", out)
+        self.assertEqual((self.root / "factory/config.json").read_bytes(), cfg0)  # sin --write no toca nada
+        run("init", str(self.root), "--write")
+        cfg = json.loads((self.root / "factory/config.json").read_text(encoding="utf-8"))
+        self.assertEqual(cfg["commands"]["bootstrap"], "pnpm install --frozen-lockfile")
+        self.assertEqual(cfg["commands"]["holdout"], "")
+        sh = (self.root / "factory/checks.sh").read_text(encoding="utf-8")
+        self.assertIn("pnpm test", sh)
+        self.assertIn('if [[ "$MODE" == "--full" ]]', sh)  # e2e solo en --full
+        self.assertEqual(subprocess.run(["bash", "-n", str(self.root / "factory/checks.sh")]).returncode, 0)
+        run("uninstall", str(self.root), "--force")  # init no rompe la desinstalación
+        self.assertFalse((self.root / "factory").exists())
+
     def test_json_mode_for_agents(self):
         def call(*args):
             out, err = io.StringIO(), io.StringIO()
