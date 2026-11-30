@@ -3,6 +3,7 @@
 import contextlib
 import io
 import json
+import os
 import subprocess
 import sys
 import tempfile
@@ -126,7 +127,8 @@ class InstallerTests(unittest.TestCase):
         sh = (self.root / "factory/checks.sh").read_text(encoding="utf-8")
         self.assertIn("pnpm test", sh)
         self.assertIn('if [[ "$MODE" == "--full" ]]', sh)  # e2e solo en --full
-        self.assertEqual(subprocess.run(["bash", "-n", str(self.root / "factory/checks.sh")]).returncode, 0)
+        if os.name != "nt":  # en Windows "bash" suele ser el de WSL, no Git Bash
+            self.assertEqual(subprocess.run(["bash", "-n", str(self.root / "factory/checks.sh")]).returncode, 0)
         run("uninstall", str(self.root), "--force")  # init no rompe la desinstalación
         self.assertFalse((self.root / "factory").exists())
 
