@@ -19,7 +19,7 @@ Si eres un agente (Claude Code, Codex, OpenCode, Antigravity, Pi…) y el usuari
    ```
 
    Respuesta: `{"ok": true, "action": "install", "changed": [...], "next_steps": [{"run": "...", "why": "..."}]}`. Con `ok: false` el campo `error` dice qué falló y **no queda nada a medias** (rollback automático): corrige la causa, no reintentes en bucle. Código de salida 0 = ok, 1 = error.
-4. **Adapta la configuración al proyecto** (los valores por defecto son genéricos: stack Python, `my-app`):
+4. **Adapta la configuración al proyecto.** Lo rápido: `$SF init --json` detecta el stack (Python/uv/poetry/pip, Node/pnpm/yarn/npm, Go, Rust), el nombre, la rama base y si el remoto es GitHub, y propone `config.json` + `checks.sh`; sin `--write` no cambia nada, revisa la propuesta y aplícala con `$SF init --write --json`. Los valores por defecto son genéricos (stack Python, `my-app`), así que si `init` no reconoce el stack, edita a mano:
    - `factory/checks.sh`: pon los comandos reales de lint, typecheck y tests de ESTE proyecto.
    - `factory/config.json`: `project`, `mode` (`github` usa issues y `gh`; `local` lee `factory/backlog.md`, que debes crear), `base_branch`, `remote` y `commands.bootstrap` (instalación de dependencias).
 5. **Verifica:** `factory/bin/selftest` debe terminar en `OK` y `factory/bin/job doctor` no debe mostrar `ERROR` (los `WARN` solo se informan).
@@ -87,6 +87,8 @@ Conserva (y te lo avisa) los archivos que modificaste tras instalar, p. ej. tu `
 `factory/jobs/` (historial de jobs) no se toca salvo con `--purge-jobs`.
 
 ## Configurar
+
+Tras instalar, `software-factory init` detecta tu stack y rellena `project`, `mode`, `base_branch`, `commands.bootstrap` y `factory/checks.sh` (vista previa por defecto; `--write` aplica). Revisa el resultado: los checks salen de lo que el repo declara (p. ej. ruff/pyright/pytest en `pyproject.toml`, scripts de `package.json`).
 
 Edita `factory/config.json` (fuente única): stack y checks, rama base, concurrencia, modelos,
 políticas de riesgo y rutas protegidas. Valida con `factory/bin/job doctor`.

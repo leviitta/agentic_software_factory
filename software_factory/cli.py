@@ -255,11 +255,9 @@ def _install(root, chosen, dry, tx):
         mf.parent.mkdir(parents=True, exist_ok=True)
         mf.write_text(text, encoding="utf-8")
 
-    if os.name == "nt":
-        print("AVISO: factory/bin/job.py usa fcntl y los scripts son bash: en Windows ejecútala desde WSL (o Git Bash no basta por fcntl).")
     add = " ".join(dict.fromkeys(["factory", ".agents", *(HARNESSES[h].split("/")[0] for h in chosen), ".graphifyignore", ".gitignore"]))
     steps = [("factory/bin/selftest", "tests e2e"),
-             ("editar factory/config.json y factory/checks.sh", "stack, checks, base branch, modelos, políticas"),
+             ("software-factory init --write", "detecta tu stack y rellena factory/config.json y factory/checks.sh"),
              ("factory/bin/job doctor", "valida entorno y configuración"),
              (f"git add {add} && git commit -m 'Add software factory'", "los worktrees necesitan factory/ commiteado")]
     print("Listo. Siguiente:")
@@ -367,6 +365,30 @@ def finish_merged(m, rel, path, text, root):
         path.write_bytes((text or "").encode("utf-8"))
 
 
+def init(root, write):
+    from . import detect
+    cfgp = root / "factory/config.json"
+    if not cfgp.is_file():
+        sys.exit("ERROR: la fábrica no está instalada aquí. Ejecuta primero: software-factory install")
+    d = detect.detect(root)
+    if d is None:
+        sys.exit("ERROR: no reconozco el stack (busco pyproject.toml/requirements.txt, package.json, go.mod, Cargo.toml). "
+                 "Edita factory/config.json y factory/checks.sh a mano.")
+    checks = detect.render_checks(d)
+    print(f"Stack: {d['stack']} | proyecto: {d['project']} | modo: {d['mode']} | base: {d['base_branch']}")
+    print(f"bootstrap: {d['bootstrap'] or '(ninguno)'}")
+    print(checks)
+    if write:
+        cfg = detect.apply_config(json.loads(cfgp.read_text(encoding="utf-8")), d)
+        cfgp.write_bytes((json.dumps(cfg, ensure_ascii=False, separators=(",", ":")) + "\n").encode("utf-8"))
+        (root / "factory/checks.sh").write_bytes(checks.encode("utf-8"))
+        print("Escrito factory/config.json y factory/checks.sh. Siguiente: factory/bin/job doctor")
+    else:
+        print("(vista previa; añade --write para aplicar)")
+    return {"written": write, "detected": {k: v for k, v in d.items() if k != "holdout"}, "checks_sh": checks,
+            "next_steps": [{"run": "factory/bin/job doctor", "why": "valida entorno y configuración"}]}
+
+
 def main(argv=None):
     for stream in (sys.stdout, sys.stderr):  # Windows redirigido usa cp1252 y revienta con "→"/acentos
         if hasattr(stream, "reconfigure"):
@@ -379,6 +401,10 @@ def main(argv=None):
                      help="coma-separado entre claude,opencode,codex,antigravity,pi; 'dual'=claude,opencode; 'all'=todos")
     ins.add_argument("--dry-run", action="store_true")
     ins.add_argument("--json", action="store_true", help="resumen en JSON por stdout (el log va a stderr); para agentes")
+    ini = sub.add_parser("init", help="detecta el stack del repo y configura factory/config.json y checks.sh")
+    ini.add_argument("dest", nargs="?", default=".")
+    ini.add_argument("--write", action="store_true", help="aplica los cambios (sin esto solo muestra la propuesta)")
+    ini.add_argument("--json", action="store_true", help="resumen en JSON por stdout; para agentes")
     un = sub.add_parser("uninstall", help="deshace la instalación y restaura los archivos originales")
     un.add_argument("dest", nargs="?", default=".")
     un.add_argument("--dry-run", action="store_true")
@@ -402,6 +428,8 @@ def main(argv=None):
 
 def _run(a):
     root = git_root(a.dest)
+    if a.cmd == "init":
+        return init(root, a.write)
     if a.cmd == "uninstall":
         return uninstall(root, a.dry_run, a.force, a.purge_jobs)
     chosen = {"dual": "claude,opencode", "all": ",".join(HARNESSES)}.get(a.harness, a.harness).split(",")
