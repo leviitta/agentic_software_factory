@@ -13,5 +13,8 @@ Lee `AGENTS.md` (o `CLAUDE.md`) para las convenciones del repo. El prompt que re
 - Si un log llega resumido por Headroom, usa `mcp__headroom__headroom_retrieve` antes de re-ejecutar comandos.
 - Caveman (`/caveman`) en notas internas; no comprimas código ni la línea 1.
 
+## Bash permitido
+**Bash permitido** (el hook guard bloquea cualquier otro comando): `git status|diff|log|show` (de lectura).
+
 ## Reglas específicas
 Reporta código redundante, nuevos god nodes o desvíos de spec.

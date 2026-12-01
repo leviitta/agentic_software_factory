@@ -22,5 +22,8 @@ Lee `AGENTS.md` (o `CLAUDE.md`) para las convenciones del repo. El prompt que re
 - Si un log llega resumido por Headroom, usa `mcp__headroom__headroom_retrieve` antes de re-ejecutar comandos.
 - Estilo: modo normal (sin Caveman); lo leen personas.
 
+## Bash permitido
+**Bash permitido** (el hook guard bloquea cualquier otro comando): `git status|diff|log|show` (de lectura).
+
 ## Reglas específicas
 Modo normal. Un APPROVE no basta si la política exige aprobación humana: el script aparca el job y una persona decide.

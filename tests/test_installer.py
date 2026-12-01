@@ -176,6 +176,20 @@ class InstallerTests(unittest.TestCase):
         run("uninstall", str(self.root))
         self.assertEqual(snapshot(self.root), before)
 
+    def test_reinstall_keeps_user_git_permission(self):
+        """Una instalación nunca quita permisos del usuario, aunque el fragmento ya no autorice Bash(git:*)."""
+        (self.root / ".claude").mkdir()
+        mine = {"permissions": {"allow": ["Bash(git:*)", "Bash(ls:*)"]}}
+        (self.root / ".claude/settings.json").write_text(json.dumps(mine, indent=2) + "\n", encoding="utf-8")
+        run("install", str(self.root), "--harness", "claude")
+        allow = json.loads((self.root / ".claude/settings.json").read_text(encoding="utf-8"))["permissions"]["allow"]
+        self.assertIn("Bash(git:*)", allow)
+        self.assertIn("Bash(ls:*)", allow)
+        self.assertIn("Bash(git status:*)", allow)
+        run("install", str(self.root), "--harness", "claude")  # reinstalar no duplica ni quita nada
+        again = json.loads((self.root / ".claude/settings.json").read_text(encoding="utf-8"))["permissions"]["allow"]
+        self.assertEqual(sorted(again), sorted(allow))
+
     def test_roundtrip_empty_repo(self):
         before = snapshot(self.root)
         run("install", str(self.root), "--harness", "all")

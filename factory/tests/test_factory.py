@@ -78,6 +78,7 @@ def sh(cmd, cwd, check=True, input=None, env=None):
 
 def make_config(mode="local", **over):
     cfg = json.loads(json.dumps(REAL_CFG))
+    cfg.pop("safety", None)  # el guard estricto se prueba en bench/test_guard.py; aquí rige el de siempre
     cfg.update({
         "mode": mode, "base_branch": "main", "remote": "origin", "concurrency": 2, "max_rounds": 2,
         "max_agent_retries": 2, "worktree_pattern": ".worktrees/<job-id>", "harness": "claude",

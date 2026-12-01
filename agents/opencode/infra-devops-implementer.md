@@ -23,10 +23,13 @@ Lee `AGENTS.md` (o `CLAUDE.md`) para las convenciones del repo. El prompt que re
 1. Trabaja solo dentro del worktree del encabezado y solo en los `allowed_paths` de tu tarea. el gate revierte cualquier archivo fuera de alcance y falla la ronda.
 2. Disciplina: `karpathy-guidelines` (think before coding, simplicity first, surgical changes, goal-driven) + `ponytail` (reutiliza primitivas, nada especulativo). Si una skill activada no está disponible, escribe `STATUS: BLOCKED` y explica por qué.
 3. Antes de cambiar firmas: `graphify query/affected` (si devuelve vacío, usa Grep).
-4. Verifica con el `verification_cmd` de la tarea o `bash factory/checks.sh --fast`. Haz commit de tus cambios.
+4. Verifica con `bash factory/checks.sh --fast`. No hagas commit: la gate lo hace por ti.
 5. En intentos de corrección, el prompt lista los hallazgos (`checks.md`, `review-*.md`, `feedback-<k>.md`): corrige solo lo que cae en tus rutas.
 - Si un log llega resumido por Headroom, usa `mcp__headroom__headroom_retrieve` antes de re-ejecutar comandos.
 - Caveman (`/caveman`) en notas internas; no comprimas código ni la línea 1.
+
+## Bash permitido
+**Bash permitido** (el hook guard bloquea cualquier otro comando): `bash factory/checks.sh --fast` y `git status|diff|log|show` (lectura). No uses `git add`, `git commit`, `git push`, `git checkout`, `rm` ni redirecciones; si necesitas otro comando, regístralo como bloqueo en tu artefacto.
 
 ## Reglas específicas
 Prohibido ejecutar deploys productivos o imprimir secretos.

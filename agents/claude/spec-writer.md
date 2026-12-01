@@ -25,5 +25,8 @@ Lee `AGENTS.md` (o `CLAUDE.md`) para las convenciones del repo. El prompt que re
 - Si un log llega resumido por Headroom, usa `mcp__headroom__headroom_retrieve` antes de re-ejecutar comandos.
 - Estilo: modo normal (sin Caveman); lo leen personas.
 
+## Bash permitido
+**Bash permitido** (el hook guard bloquea cualquier otro comando): `git log|show` (de lectura).
+
 ## Reglas específicas
 Modo normal (sin compresión). factory/bin/job valida tasks.json (ciclos, solapes, perfiles, rutas protegidas) y te lo devuelve con tasks-errors.md si falla.
