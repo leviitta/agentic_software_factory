@@ -22,6 +22,7 @@ import traceback
 from contextlib import contextmanager
 from datetime import datetime, timezone
 from pathlib import Path
+from typing import NamedTuple
 
 sys.dont_write_bytecode = True  # un módulo importado dejaría factory/bin/__pycache__ y ensuciaría el checkout que do_merge exige limpio
 import safety  # noqa: E402  (candado de archivo portable y valores por defecto de `safety`; mismo directorio)
@@ -708,46 +709,149 @@ def integrity_ok(job):
 # ----------------------------------------------------------------------------
 # Gate determinista
 # ----------------------------------------------------------------------------
+TEMPLATE_MARK = "# FACTORY-TEMPLATE-UNCONFIGURED"
+SRC_BREAK = {".py": "def :", ".js": "}}}(", ".ts": "}}}(", ".go": "func (", ".rs": "fn ("}  # un error de sintaxis por lenguaje
+
+
+class CheckResult(NamedTuple):
+    ok: bool
+    reason: str
+    steps: list          # los pasos que reportó fstep: {tipo, etiqueta, exit, conteo}
+    holdout: str         # "ran" o "skipped: <motivo>" (o "not run")
+    vacuous: object      # None si no se evaluó; True/False si hay bloque `safety` y los checks pasaron
+    unknown_counts: list
+
+
+def _file_sha(p):
+    return hashlib.sha256(Path(p).read_bytes()).hexdigest()
+
+
+def commands_sha():
+    return hashlib.sha256(json.dumps(CFG.get("commands", {}), sort_keys=True, ensure_ascii=False).encode("utf-8")).hexdigest()
+
+
+def read_steps(path):
+    """Lee el informe que escribe fstep: una línea tipo<TAB>etiqueta<TAB>exit<TAB>conteo por paso."""
+    steps = []
+    try:
+        lines = Path(path).read_text(encoding="utf-8", errors="replace").splitlines()
+    except OSError:
+        return steps
+    for ln in lines:
+        f = ln.split("\t")
+        if len(f) >= 4:
+            steps.append({"tipo": f[0], "etiqueta": f[1], "exit": int(f[2]) if f[2].lstrip("-").isdigit() else f[2],
+                          "conteo": int(f[3]) if f[3].isdigit() else "unknown"})
+    return steps
+
+
+def canary_state(checks_path):
+    """(válido, motivo): ¿hay un canario aprobado para el checks.sh y los commands actuales?"""
+    p = REPO / "factory" / "canary.json"
+    if not p.is_file():
+        return False, "falta canario válido; ejecuta `factory/bin/job canary`"
+    try:
+        c = json.loads(p.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return False, "factory/canary.json es ilegible; ejecuta `factory/bin/job canary`"
+    if c.get("checks_sha256") != _file_sha(checks_path) or c.get("commands_sha256") != commands_sha():
+        return False, "el canario es de otro checks.sh o de otros commands; ejecuta `factory/bin/job canary`"
+    if c.get("result") != "pass":
+        return False, f"el canario no se aprobó (resultado: {c.get('result')}); ejecuta `factory/bin/job canary`"
+    return True, ""
+
+
+def vacuity(steps, checks_path):
+    """Gate vacía (docs/designs, sección 3). Devuelve (motivos, pasos test con conteo desconocido). Sin motivos: no es vacía.
+    Las condiciones 1 y 2 nunca se levantan; la 3 (sin tests contados) se levanta con un canario válido."""
+    why = []
+    if not [x for x in steps if x["tipo"] in ("lint", "typecheck", "test")]:
+        why.append("checks.sh no reportó ningún paso lint, typecheck ni test (¿usa fstep?)")
+    try:
+        if TEMPLATE_MARK in Path(checks_path).read_text(encoding="utf-8", errors="replace"):
+            why.append("checks.sh sigue siendo la plantilla (línea FACTORY-TEMPLATE-UNCONFIGURED)")
+    except OSError:
+        pass
+    tests = [x for x in steps if x["tipo"] == "test"]
+    unknown = [x["etiqueta"] for x in tests if x["conteo"] == "unknown"]
+    total = sum(x["conteo"] for x in tests if isinstance(x["conteo"], int))
+    if not tests or unknown or total == 0:
+        ok, why_c = canary_state(checks_path)
+        if not ok:
+            what = "no hay pasos test" if not tests else (f"conteo de tests desconocido en {', '.join(unknown)}" if unknown else "se ejecutaron 0 tests")
+            why.append(f"{what} y {why_c}")
+    return why, unknown
+
+
 def run_checks(job, log_path, timeout):
-    """checks.sh --full + holdout desde la base. Devuelve (ok, motivo)."""
+    """checks.sh --full + holdout desde la base. Devuelve un CheckResult."""
     wt = job["worktree"]
     env = job_env(job)
-    with open(log_path, "w", encoding="utf-8") as logf:
-        boot = CFG.get("commands", {}).get("bootstrap", "").strip()
-        if boot and CFG.get("commands", {}).get("bootstrap_in_gate", True):
-            logf.write(f"$ {boot}\n")
-            logf.flush()
-            r = subprocess.run([BASH, "-lc", boot], cwd=wt, stdout=logf, stderr=subprocess.STDOUT, env=env, timeout=timeout)
-            if r.returncode != 0:
-                return False, f"bootstrap exit {r.returncode}"
-        checks = REPO / "factory" / "checks.sh"  # siempre la versión del checkout principal
-        logf.write(f"$ bash {checks} --full\n")
-        logf.flush()
-        try:
-            r = subprocess.run([BASH, str(checks), "--full"], cwd=wt, stdout=logf, stderr=subprocess.STDOUT, env=env, timeout=timeout)
-        except subprocess.TimeoutExpired:
-            return False, f"checks.sh superó el timeout de {timeout}s"
-        if r.returncode != 0:
-            return False, f"checks.sh exit {r.returncode}"
-        hold_cmd = CFG.get("commands", {}).get("holdout", "").strip()
-        hold_dir = CFG.get("holdout_dir", "factory/holdout")
-        ref = job.get("base_ref") or CFG.get("base_branch", "main")
-        if hold_cmd and run(["git", "cat-file", "-e", f"{ref}:{hold_dir}"], cwd=REPO, check=False).returncode == 0:
-            tmp = tempfile.mkdtemp(prefix="factory-holdout-")
-            try:
-                arch = subprocess.run(["git", "archive", ref, hold_dir], cwd=REPO, capture_output=True)
-                subprocess.run(["tar", "-x", "-C", tmp], input=arch.stdout, check=True)
-                env2 = dict(env, HOLDOUT_DIR=str(Path(tmp) / hold_dir))
-                logf.write(f"$ {hold_cmd}   (HOLDOUT_DIR={env2['HOLDOUT_DIR']}, versión de {ref})\n")
+    sf = safety.get(CFG)
+    checks = REPO / "factory" / "checks.sh"  # siempre la versión del checkout principal
+    report = None
+    if sf is not None:  # con bloque `safety`, checks.sh reporta sus pasos (fstep) en este archivo
+        fd, report = tempfile.mkstemp(prefix="factory-report-")
+        os.close(fd)
+        env["FACTORY_CHECKS_REPORT"] = report
+
+    def finish(ok, reason, holdout, judge=False):
+        steps = read_steps(report) if report else []
+        vacuous, unknown = None, []
+        if ok and judge and sf is not None:
+            why, unknown = vacuity(steps, checks)
+            vacuous = bool(why)
+            if why:
+                reason = "; ".join(why)
+        return CheckResult(ok, reason, steps, holdout, vacuous, unknown)
+
+    try:
+        with open(log_path, "w", encoding="utf-8") as logf:
+            boot = CFG.get("commands", {}).get("bootstrap", "").strip()
+            if boot and CFG.get("commands", {}).get("bootstrap_in_gate", True):
+                logf.write(f"$ {boot}\n")
                 logf.flush()
-                r = subprocess.run([BASH, "-lc", hold_cmd], cwd=wt, stdout=logf, stderr=subprocess.STDOUT, env=env2, timeout=timeout)
+                r = subprocess.run([BASH, "-lc", boot], cwd=wt, stdout=logf, stderr=subprocess.STDOUT, env=env, timeout=timeout)
                 if r.returncode != 0:
-                    return False, f"holdout exit {r.returncode}"
+                    return finish(False, f"bootstrap exit {r.returncode}", "not run")
+            logf.write(f"$ bash {checks} --full\n")
+            logf.flush()
+            try:
+                r = subprocess.run([BASH, str(checks), "--full"], cwd=wt, stdout=logf, stderr=subprocess.STDOUT, env=env, timeout=timeout)
             except subprocess.TimeoutExpired:
-                return False, f"holdout superó el timeout de {timeout}s"
-            finally:
-                shutil.rmtree(tmp, ignore_errors=True)
-    return True, ""
+                return finish(False, f"checks.sh superó el timeout de {timeout}s", "not run")
+            if r.returncode != 0:
+                return finish(False, f"checks.sh exit {r.returncode}", "not run")
+            hold_cmd = CFG.get("commands", {}).get("holdout", "").strip()
+            hold_dir = CFG.get("holdout_dir", "factory/holdout")
+            ref = job.get("base_ref") or CFG.get("base_branch", "main")
+            holdout = "skipped: sin commands.holdout"
+            if hold_cmd:
+                if run(["git", "cat-file", "-e", f"{ref}:{hold_dir}"], cwd=REPO, check=False).returncode != 0:
+                    holdout = f"skipped: no existe {hold_dir} en {ref}"
+                else:
+                    tmp = tempfile.mkdtemp(prefix="factory-holdout-")
+                    try:
+                        arch = subprocess.run(["git", "archive", ref, hold_dir], cwd=REPO, capture_output=True)
+                        subprocess.run(["tar", "-x", "-C", tmp], input=arch.stdout, check=True)
+                        env2 = dict(env, HOLDOUT_DIR=str(Path(tmp) / hold_dir))
+                        logf.write(f"$ {hold_cmd}   (HOLDOUT_DIR={env2['HOLDOUT_DIR']}, versión de {ref})\n")
+                        logf.flush()
+                        r = subprocess.run([BASH, "-lc", hold_cmd], cwd=wt, stdout=logf, stderr=subprocess.STDOUT, env=env2, timeout=timeout)
+                        if r.returncode != 0:
+                            return finish(False, f"holdout exit {r.returncode}", "failed")
+                        holdout = "ran"
+                    except subprocess.TimeoutExpired:
+                        return finish(False, f"holdout superó el timeout de {timeout}s", "failed")
+                    finally:
+                        shutil.rmtree(tmp, ignore_errors=True)
+            return finish(True, "", holdout, judge=True)
+    finally:
+        if report:
+            try:
+                os.unlink(report)
+            except OSError:
+                pass
 
 
 def autocommit(job, message):
@@ -803,10 +907,11 @@ def run_gate(job):
     reverted = revert_paths(job, sorted(set(out) | set(prot)))
     timeout = int(CFG.get("commands", {}).get("gate_timeout_sec", 1800))
     log_path = adir / "checks.log"
+    chk = None
     if not reasons:
-        ok, why = run_checks(job, log_path, timeout)
-        if not ok:
-            reasons.append(why)
+        chk = run_checks(job, log_path, timeout)
+        if not chk.ok:
+            reasons.append(chk.reason)
     else:
         log_path.write_text("checks no ejecutados: falló la verificación de alcance\n", encoding="utf-8")
     obs = observed_surfaces([f for f in files if f not in reverted])
@@ -814,7 +919,7 @@ def run_gate(job):
                           list(dict.fromkeys((job.get("surfaces") or []) + obs)))
     added = [k for k in route["reviewers"] if k not in job.get("reviewers", {})]
     head = git("rev-parse", "HEAD", cwd=job["worktree"])
-    verdict_ = "PASS" if not reasons else "FAIL"
+    verdict_ = "FAIL" if reasons else ("VACUOUS" if (chk and chk.vacuous) else "PASS")
     tail = ""
     if verdict_ == "FAIL" and log_path.is_file():
         tail = "\n".join(log_path.read_text(encoding="utf-8", errors="replace").splitlines()[-40:])
@@ -825,6 +930,8 @@ def run_gate(job):
         md.append(f"- Revisores añadidos por el diff real: {', '.join(added)}")
     for r in reasons:
         md.append(f"- MOTIVO: {r}")
+    if verdict_ == "VACUOUS":
+        md.append(f"- MOTIVO: gate vacía: {chk.reason}")
     if reverted:
         md.append(f"- Revertidos a la base (no cuentan como trabajo): {', '.join(reverted[:20])}")
     md.append(f"- Log: {log_path}")
@@ -832,7 +939,11 @@ def run_gate(job):
         md += ["", "Últimas 40 líneas de checks.log:", "```", tail, "```"]
     (adir / "checks.md").write_text("\n".join(md) + "\n", encoding="utf-8")
     gate = {"attempt": job["attempt"], "sha": head, "verdict": verdict_, "reasons": reasons,
-            "changed_files": files, "observed_surfaces": obs, "added_reviewers": added, "at": now()}
+            "changed_files": files, "observed_surfaces": obs, "added_reviewers": added, "at": now(),
+            "vacuous": chk.vacuous if chk else None, "steps": chk.steps if chk else [],
+            "counts": {x["etiqueta"]: x["conteo"] for x in (chk.steps if chk else [])},
+            "unknown_counts": chk.unknown_counts if chk else [], "holdout": chk.holdout if chk else "not run",
+            "canary": ("válido" if canary_state(REPO / "factory" / "checks.sh")[0] else "no válido") if (chk and chk.vacuous is not None) else None}
     (adir / "gate.json").write_text(json.dumps(gate, indent=2) + "\n", encoding="utf-8")
     if verdict_ == "PASS":
         job["surfaces_observed"] = obs
@@ -842,6 +953,9 @@ def run_gate(job):
             job["reviewers"][k] = m if prev is None else max([prev, m], key=lambda x: ["haiku", "sonnet", "opus"].index(x) if x in ("haiku", "sonnet", "opus") else 1)
     job["gate"] = gate
     save_job(job)
+    if verdict_ == "VACUOUS":  # no es un FAIL: fallar dispararía reintentos y más gasto sin que cambie la causa
+        raise NeedsHuman(f"gate vacía: {chk.reason}\nArregla factory/checks.sh (o ejecuta `factory/bin/job canary`) y luego "
+                         f"`factory/bin/job regate {job['id']}`.", "gate-vacuous")
     return gate
 
 
@@ -1291,10 +1405,14 @@ def do_merge(job, log):
     adir = attempt_dir(job)
     if after != before:
         timeout = int(CFG.get("commands", {}).get("gate_timeout_sec", 1800))
-        okc, whyc = run_checks(job, adir / "merge-checks.log", timeout)
+        chk = run_checks(job, adir / "merge-checks.log", timeout)
+        okc, whyc = chk.ok, chk.reason
         (adir / "merge-checks.md").write_text(
-            f"GATE: {'PASS' if okc else 'FAIL'}\n\n- Base integrada: {ref} ({before[:8]} -> {after[:8]})\n" + (f"- MOTIVO: {whyc}\n" if whyc else ""),
+            f"GATE: {'VACUOUS' if chk.vacuous else 'PASS' if okc else 'FAIL'}\n\n- Base integrada: {ref} ({before[:8]} -> {after[:8]})\n" + (f"- MOTIVO: {whyc}\n" if whyc else ""),
             encoding="utf-8")
+        if chk.vacuous:  # tras integrar la base la gate resultó vacía: a una persona, no a fail_round
+            raise NeedsHuman(f"gate vacía tras integrar la base: {whyc}\nArregla factory/checks.sh (o ejecuta `factory/bin/job canary`) "
+                             f"y luego `factory/bin/job regate {job['id']}`.", "gate-vacuous")
         if not okc:
             fail_round(job, f"checks fallan tras integrar la base ({whyc})", log)
             return None
@@ -1622,12 +1740,108 @@ def cmd_route(args):
 def cmd_gate(args):
     with factory_lock():
         job = load_job(args["id"])
+        if job["stage"] != "gate":
+            raise Refused(f"gate solo aplica a jobs en la etapa gate (está en {job['stage']})")
         if not Path(job["worktree"]).exists():
             raise Refused("el job no tiene worktree todavía")
-        g = run_gate(job)
+        try:
+            g = run_gate(job)
+        except NeedsHuman as nh:  # se estaciona dentro del candado: nunca se escribe estado sin él
+            print(park_human(job, nh.reason, nh.kind))
+            return
     print(f"GATE: {g['verdict']}")
     for r in g["reasons"]:
         print(f"- {r}")
+
+
+def cmd_regate(args):
+    """needs-human (gate-vacuous) -> gate: vuelve a ejecutar la gate sobre el mismo intento."""
+    with factory_lock():
+        job = load_job(args["id"])
+        if job["stage"] != "needs-human" or job.get("parked_kind") != "gate-vacuous":
+            raise Refused(f"regate solo aplica a jobs estacionados por gate vacía (está en {job['stage']}, parked_kind={job.get('parked_kind')})")
+        if "gate" not in sm()["transitions"].get("needs-human", []):
+            raise Refused("la config no tiene la transición needs-human -> gate; ejecuta `software-factory init --write` "
+                          "para actualizar state_machine.transitions")
+        alloc_slot(job)
+        job["parked_reason"] = None
+        job["parked_kind"] = None
+        line = transition(job, "gate", "regate: se vuelve a ejecutar la gate")
+        gh_label(job, remove=labels()["needs_human"])
+        save_job(job)
+    print(line)
+
+
+def _canary_run(wt, checks, broken, timeout):
+    """Una corrida de checks.sh --full en el worktree temporal. Devuelve (exit, pasos, cola de la salida)."""
+    fd, report = tempfile.mkstemp(prefix="factory-canary-report-")
+    os.close(fd)
+    env = dict(os.environ, FACTORY_CHECKS_REPORT=report)
+    if broken:
+        env["FACTORY_CANARY"] = "1"  # fstep no aborta en el primer paso que falla: se ve qué pasa con los pasos test
+    try:
+        boot = CFG.get("commands", {}).get("bootstrap", "").strip()
+        out = ""
+        if boot:
+            r = subprocess.run([BASH, "-lc", boot], cwd=str(wt), env=env, capture_output=True, text=True, encoding="utf-8",
+                               errors="replace", timeout=timeout)
+            if r.returncode != 0:
+                return r.returncode, [], (r.stdout + r.stderr)
+        r = subprocess.run([BASH, str(checks), "--full"], cwd=str(wt), env=env, capture_output=True, text=True, encoding="utf-8",
+                           errors="replace", timeout=timeout)
+        out = r.stdout + r.stderr
+        return r.returncode, read_steps(report), out
+    except subprocess.TimeoutExpired:
+        return -1, read_steps(report), f"superó el timeout de {timeout}s"
+    finally:
+        try:
+            os.unlink(report)
+        except OSError:
+            pass
+
+
+def cmd_canary(_args):
+    """Prueba que checks.sh falla ante código que no compila y guarda el resultado por hash en factory/canary.json.
+    Dos corridas en un worktree temporal desde la base: de control (debe salir 0) y rota (debe fallar un paso test)."""
+    checks = REPO / "factory" / "checks.sh"
+    if not checks.is_file():
+        raise Refused("no existe factory/checks.sh")
+    timeout = int(CFG.get("commands", {}).get("gate_timeout_sec", 1800))
+    tmp = Path(tempfile.mkdtemp(prefix="factory-canary-"))
+    wt = tmp / "wt"
+    res = {"checks_sha256": _file_sha(checks), "commands_sha256": commands_sha(), "at": now()}
+    git("worktree", "add", "-q", "--detach", str(wt), resolve_base_ref(fetch=False), cwd=REPO)
+    try:
+        code, _, tail = _canary_run(wt, checks, False, timeout)
+        res["control_exit"] = code
+        if code != 0:
+            res.update(result="base_red", control_tail=tail.splitlines()[-15:])
+        else:
+            prot = CFG.get("protected_paths", [])
+            cands = [f for f in git("ls-files", cwd=str(wt)).splitlines()
+                     if Path(f).suffix in SRC_BREAK and not any(part in ("tests", "test", "__tests__") for part in Path(f).parts)
+                     and not Path(f).name.startswith("test_") and not any(path_under(f, q) for q in prot)][:3]
+            if not cands:
+                res.update(result="no_source", broken_files=[])
+            else:
+                for rel in cands:
+                    with open(wt / rel, "a", encoding="utf-8") as fh:
+                        fh.write("\n" + SRC_BREAK[Path(rel).suffix] + "\n")
+                _, steps, _ = _canary_run(wt, checks, True, timeout)
+                bad = [x for x in steps if x["exit"] != 0]
+                res.update(broken_files=cands, broken_steps=[{"tipo": x["tipo"], "etiqueta": x["etiqueta"]} for x in bad],
+                           result="pass" if any(x["tipo"] == "test" for x in bad) else "fail")
+    finally:
+        run(["git", "worktree", "remove", "--force", str(wt)], cwd=REPO, check=False)
+        shutil.rmtree(tmp, ignore_errors=True)
+    (REPO / "factory" / "canary.json").write_text(json.dumps(res, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
+    msg = {"pass": "canario aprobado: al romper el código falló un paso test de checks.sh",
+           "fail": "canario NO aprobado: al romper el código ningún paso test falló (checks.sh no detecta código que no compila)",
+           "base_red": "canario NO aprobado: la base sin romper ya falla (corrida de control); arréglala o revisa el bootstrap",
+           "no_source": "canario NO aprobado: no hay archivos fuente (.py .js .ts .go .rs) que romper"}[res["result"]]
+    print(msg)
+    if res["result"] != "pass":
+        raise Refused("factory/canary.json guardado con resultado " + res["result"])
 
 
 def cmd_locks(_args):
@@ -1651,7 +1865,9 @@ def find_skill(name):
     return None
 
 
-def cmd_doctor(_args):
+def cmd_doctor(args):
+    if args.get("canary"):
+        return cmd_canary(args)
     errs, warns, oks = [], [], []
     c = CFG
     offs = c["ports"]["offsets"]
@@ -1706,6 +1922,16 @@ def cmd_doctor(_args):
         for e in safety.read_spend(REPO / "factory", safety.window_start(datetime.now(timezone.utc), "week")):
             if e.get("type") == "raise":
                 warns.append(f"aumento de tope {e.get('scope')} +${e.get('usd')} el {e.get('at')} (job {e.get('job')}): se aplica solo a su ventana")
+        ck = REPO / "factory" / "checks.sh"
+        txt = ck.read_text(encoding="utf-8", errors="replace") if ck.is_file() else ""
+        if "fstep " not in txt:
+            errs.append("factory/checks.sh no usa fstep: la gate quedará siempre vacía (ejecuta `software-factory init --write`)")
+        elif TEMPLATE_MARK in txt:
+            warns.append("factory/checks.sh sigue siendo la plantilla (línea FACTORY-TEMPLATE-UNCONFIGURED): la gate estacionará los jobs")
+        okc, whyc = canary_state(ck) if ck.is_file() else (False, "falta factory/checks.sh")
+        (oks if okc else warns).append("canario válido para el checks.sh actual" if okc else f"canario: {whyc}")
+        if c.get("commands", {}).get("holdout", "").strip() and not (REPO / c.get("holdout_dir", "factory/holdout")).is_dir():
+            warns.append(f"commands.holdout está configurado pero no existe {c.get('holdout_dir', 'factory/holdout')}: el holdout se omite")
     integ = c.get("integrations", {})
     for name, skill in [("karpathy", "karpathy-guidelines"), ("ponytail", "ponytail"), ("caveman", "caveman"), ("graphify", "graphify")]:
         if integ.get(name, {}).get("enabled"):
@@ -1755,7 +1981,9 @@ USAGE = """factory/bin/job <comando>
   resume <id>                 reanuda un job estacionado por presupuesto si ya está bajo todos los topes
   tasks <id> | tasks --file tasks.json
   route <id> | route --risk high --surfaces auth,ui
-  gate <id>                   re-ejecuta el gate (diagnóstico)
+  gate <id>                   re-ejecuta el gate (diagnóstico; solo jobs en la etapa gate)
+  regate <id>                 job estacionado por gate vacía -> vuelve a ejecutar la gate
+  canary                      prueba que checks.sh falla ante código roto y guarda factory/canary.json
   doctor                      valida entorno y configuración
 """
 
@@ -1770,6 +1998,10 @@ def parse_args(argv):
     i = 0
     while i < len(rest):
         a = rest[i]
+        if a == "--canary":
+            args["canary"] = True
+            i += 1
+            continue
         if a in ("--file", "--risk", "--surfaces", "--scope") and i + 1 < len(rest):
             key = a[2:]
             args[key] = rest[i + 1] if key != "surfaces" else [s for s in rest[i + 1].split(",") if s]
@@ -1779,7 +2011,7 @@ def parse_args(argv):
         i += 1
     if cmd == "raise-budget" and len(pos) < 2:
         sys.exit("uso: factory/bin/job raise-budget <id> <usd> [--scope job|day|week]")
-    if cmd in ("tick", "feedback", "approve", "reply", "reject", "status", "gate", "resume", "raise-budget") and not pos:
+    if cmd in ("tick", "feedback", "approve", "reply", "reject", "status", "gate", "resume", "raise-budget", "regate") and not pos:
         sys.exit(f"uso: factory/bin/job {cmd} <job-id>")
     if cmd == "create":
         if not pos:
@@ -1799,7 +2031,8 @@ def parse_args(argv):
 COMMANDS = {"tick-all": cmd_tick_all, "tick": cmd_tick, "create": cmd_create, "feedback": cmd_feedback,
             "approve": cmd_approve, "reply": cmd_reply, "reject": cmd_reject, "queue": cmd_queue,
             "status": cmd_status, "summary": cmd_summary, "tasks": cmd_tasks, "route": cmd_route,
-            "gate": cmd_gate, "locks": cmd_locks, "doctor": cmd_doctor, "raise-budget": cmd_raise_budget, "resume": cmd_resume}
+            "gate": cmd_gate, "locks": cmd_locks, "doctor": cmd_doctor, "raise-budget": cmd_raise_budget, "resume": cmd_resume,
+            "regate": cmd_regate, "canary": cmd_canary}
 
 
 def main(argv):

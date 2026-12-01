@@ -1,6 +1,7 @@
 """`software-factory init`: detecta el stack del repo y propone config.json + checks.sh."""
 import json
 import re
+import shlex
 import subprocess
 from pathlib import Path
 
@@ -89,18 +90,91 @@ def detect(root):
     return {**stack, "project": re.sub(r"[^\w.-]+", "-", root.name), **_git_info(root)}
 
 
+FSTEP_SH = r'''# --- fstep (begin): ejecuta un paso y lo reporta en $FACTORY_CHECKS_REPORT (docs/designs/factory-trustworthy.md, sección 3)
+FALLO=0
+_sum_passed() { awk '{ while (match($0, /[0-9]+ passed/)) { s += substr($0, RSTART, RLENGTH - 7); f = 1; $0 = substr($0, RSTART + RLENGTH) } } END { if (f) print s + 0 }'; }
+contar_tests() {  # tipo comando archivo: imprime el conteo de tests ejecutados, o "unknown" si no se puede leer
+  local tipo=$1 cmd=$2 f=$3 n=""
+  if [ "$tipo" != test ]; then echo unknown; return 0; fi
+  if [ "$cmd" = go ]; then grep -c '"Action":"pass".*"Test":' "$f" || true; return 0; fi
+  n=$({ grep -E '^Tests:' "$f" || true; } | _sum_passed)  # jest y vitest
+  if [ -z "$n" ]; then n=$({ grep -E 'test result: ok\.' "$f" || true; } | _sum_passed); fi  # cargo test
+  if [ -z "$n" ]; then n=$(_sum_passed < "$f"); fi  # pytest
+  echo "${n:-unknown}"
+}
+fstep() {  # fstep <lint|typecheck|test> <etiqueta> <comando...>
+  local tipo=$1 etiqueta=$2; shift 2
+  local salida codigo conteo; salida=$(mktemp)
+  if [ "$tipo" = test ] && [ "${1:-}" = go ]; then set -- "$@" -json; fi
+  set +e; "$@" 2>&1 | tee "$salida"; codigo=${PIPESTATUS[0]}; set -e
+  conteo=$(contar_tests "$tipo" "${1:-}" "$salida")
+  if [ -n "${FACTORY_CHECKS_REPORT:-}" ]; then
+    printf '%s\t%s\t%s\t%s\n' "$tipo" "$etiqueta" "$codigo" "$conteo" >> "$FACTORY_CHECKS_REPORT"
+  fi
+  rm -f "$salida"
+  if [ "$codigo" -ne 0 ]; then
+    if [ "${FACTORY_CANARY:-}" = 1 ]; then FALLO=1; else return "$codigo"; fi
+  fi
+}
+# --- fstep (end)'''
+TEMPLATE_MARK = "# FACTORY-TEMPLATE-UNCONFIGURED"
+LABEL_TYPE = {"Lint & format": "lint", "Lint": "lint", "Typecheck": "typecheck",
+              "Unit": "test", "Tests": "test", "Integration": "test"}
+
+
+def _split_and(cmd):
+    """Divide un comando compuesto por ` && ` de primer nivel (fuera de comillas y de $( ))."""
+    parts, cur, q, depth, i = [], "", None, 0, 0
+    while i < len(cmd):
+        c = cmd[i]
+        if q:
+            q = None if c == q else q
+        elif c in "'\"":
+            q = c
+        elif cmd.startswith("$(", i):
+            depth += 1
+        elif c == ")" and depth:
+            depth -= 1
+        elif cmd.startswith(" && ", i) and depth == 0:
+            parts.append(cur)
+            cur, i = "", i + 4
+            continue
+        cur += c
+        i += 1
+    parts.append(cur)
+    return [x.strip() for x in parts if x.strip()]
+
+
+def _fstep_lines(label, cmd):
+    tipo = LABEL_TYPE.get(label, "test")
+    parts = _split_and(cmd)
+    out = []
+    for i, part in enumerate(parts, 1):
+        lab = label if len(parts) == 1 else f"{label} ({i}/{len(parts)})"
+        arg = "bash -c " + shlex.quote(part) if any(ch in part for ch in "$\"'`><|;&()") else part
+        out.append(f'fstep {tipo} "{lab}" {arg}')
+    return out
+
+
 def render_checks(d):
     steps = d["fast"] + d["full_only"]
     n = len(steps)
-    out = ["#!/usr/bin/env bash",
-           "# factory/checks.sh — generado por `software-factory init` (stack: %s); edítalo con tus comandos reales." % d["stack"],
-           "# Lo ejecuta factory/bin/job en el gate, SIEMPRE desde el checkout principal.",
-           "#   --full  todo (gate)      --fast  sin integración (verificación local del implementador)",
-           "set -euo pipefail", 'MODE="${1:---full}"', ""]
+    head = ["#!/usr/bin/env bash",
+            "# factory/checks.sh — generado por `software-factory init` (stack: %s); edítalo con tus comandos reales." % d["stack"],
+            "# Lo ejecuta factory/bin/job en el gate, SIEMPRE desde el checkout principal.",
+            "#   --full  todo (gate)      --fast  sin integración (verificación local del implementador)",
+            "# Cada paso va con fstep <lint|typecheck|test> <etiqueta> <comando>: así la gate sabe qué se verificó.",
+            "set -euo pipefail", 'MODE="${1:---full}"', "", FSTEP_SH, ""]
+    if not steps:
+        return "\n".join(head + [TEMPLATE_MARK, 'echo "no checks configured: edita factory/checks.sh con los comandos de tu proyecto" >&2', "exit 1"]) + "\n"
+    out = list(head)
     for i, (label, cmd) in enumerate(steps, 1):
-        full_only = (label, cmd) in d["full_only"]
-        body = f'echo "[{i}/{n}] {label}"\n{cmd}'
-        out.append(f'if [[ "$MODE" == "--full" ]]; then\n  {body.replace(chr(10), chr(10) + "  ")}\nfi' if full_only else body)
+        lines = [f'echo "[{i}/{n}] {label}"'] + _fstep_lines(label, cmd)
+        if (label, cmd) in d["full_only"]:
+            out.append('if [[ "$MODE" == "--full" ]]; then\n  ' + "\n  ".join(lines) + "\nfi")
+        else:
+            out.extend(lines)
+    out.append('if [ "$FALLO" = 1 ]; then exit 1; fi')
     out.append('echo "checks.sh ($MODE): ALL GREEN"')
     return "\n".join(out) + "\n"
 

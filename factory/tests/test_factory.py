@@ -6,6 +6,7 @@ los contratos de línea 1 y un `gh` falso para el modo GitHub. Solo biblioteca e
 
   python3 factory/tests/test_factory.py            # o: factory/bin/selftest
 """
+import hashlib
 import json
 import os
 import shutil
@@ -142,7 +143,7 @@ class Factory:
         (self.repo / "factory" / "holdout").mkdir()
         (self.repo / "factory" / "holdout" / "check.sh").write_text(f'echo "$FACTORY_JOB" >> "{self.marker}"\n')
         (self.repo / "factory" / "backlog.md").write_text("# Backlog\n\n" + "".join(f"- [ ] {b}\n" for b in backlog))
-        (self.repo / ".gitignore").write_text("factory/jobs/\n.worktrees/\n")
+        (self.repo / ".gitignore").write_text("factory/jobs/\n.worktrees/\nfactory/canary.json\nfactory/spend.jsonl\nfactory/spend.lock\n")  # como el instalador
         (self.repo / "src" / "api").mkdir(parents=True)
         (self.repo / "src" / "api" / "app.py").write_text("x = 1\n")
         g("add", "-A")
@@ -155,7 +156,7 @@ class Factory:
         self.spawned = []
 
     # --- comandos reales ---
-    def job(self, *args, input=None, check=True):
+    def job(self, *args, input="", check=True):  # stdin siempre cerrado: approve/feedback/reply leen stdin y, heredado, esperarían para siempre
         return sh([sys.executable, str(self.repo / "factory" / "bin" / "job.py"), *args], self.repo, check=check, input=input, env=self.env)
 
     def tick(self):
@@ -802,6 +803,157 @@ class BudgetTests(unittest.TestCase):
         self.cost(f, jid, 9999)
         self.assertTrue(f.tick()["spawn"])
         self.assertNotEqual(f.load(jid)["stage"], "needs-human")
+
+
+class GateTests(unittest.TestCase):
+    """Gate que puede fallar: fstep, las tres condiciones de gate vacía, el canario y regate."""
+
+    def setUp(self):
+        self._tmp = tempfile.TemporaryDirectory()
+        self.tmp = self._tmp.name
+
+    def tearDown(self):
+        self._tmp.cleanup()
+
+    @staticmethod
+    def checks_sh(*steps, marker=False):
+        text = (FACTORY / "checks.sh").read_text(encoding="utf-8")
+        block = text[text.index("# --- fstep (begin)"):text.index("# --- fstep (end)") + len("# --- fstep (end)")]
+        body = ["#!/usr/bin/env bash", "set -euo pipefail", block] + (["# FACTORY-TEMPLATE-UNCONFIGURED"] if marker else [])
+        return "\n".join(body + list(steps) + ['if [ "$FALLO" = 1 ]; then exit 1; fi', "echo ok"]) + "\n"
+
+    def set_checks(self, f, text):
+        (f.repo / "factory" / "checks.sh").write_text(text, encoding="utf-8")
+        sh(["git", "add", "-A"], f.repo, env=f.env)
+        sh(["git", "commit", "-q", "-m", "checks"], f.repo, env=f.env)
+
+    def factory(self, *steps, marker=False):
+        f = Factory(self.tmp, backlog=["Algo"], cfg_over={"safety": {}})
+        self.set_checks(f, self.checks_sh(*steps, marker=marker))
+        return f
+
+    def gate(self, f):
+        jid = f.jobs()[0]
+        return jid, json.loads((f.repo / "factory" / "jobs" / jid / "attempt-1" / "gate.json").read_text(encoding="utf-8"))
+
+    def assert_parked_vacuous(self, f, expect_in_reason):
+        f.drive()
+        jid, g = self.gate(f)
+        j = f.load(jid)
+        self.assertEqual((j["stage"], j["parked_kind"], g["verdict"], g["vacuous"]), ("needs-human", "gate-vacuous", "VACUOUS", True))
+        self.assertIn(expect_in_reason, j["parked_reason"])
+        r = f.job("approve", jid, check=False)
+        self.assertEqual(r.returncode, 1, "un humano no puede aprobar una gate vacía")
+        return jid
+
+    def test_checks_without_fstep_are_vacuous(self):
+        self.assert_parked_vacuous(self.factory(), "no reportó ningún paso")
+
+    def test_template_marker_is_vacuous_even_with_real_steps(self):
+        self.assert_parked_vacuous(self.factory('fstep test "t" echo "3 passed"', marker=True), "sigue siendo la plantilla")
+
+    def test_no_test_step_is_vacuous(self):
+        self.assert_parked_vacuous(self.factory('fstep lint "l" true'), "no hay pasos test")
+
+    def test_zero_tests_is_vacuous(self):
+        self.assert_parked_vacuous(self.factory('fstep test "t" echo "0 passed"'), "se ejecutaron 0 tests")
+
+    def test_unknown_count_is_vacuous_without_canary(self):
+        self.assert_parked_vacuous(self.factory('fstep test "t" true'), "conteo de tests desconocido en t")
+
+    def test_counted_tests_pass_and_the_gate_records_the_steps(self):
+        f = self.factory('fstep lint "l" true', 'fstep test "t" echo "3 passed"')
+        f.drive()
+        jid, g = self.gate(f)
+        self.assertEqual((f.load(jid)["stage"], g["verdict"], g["vacuous"]), ("merged", "PASS", False))
+        self.assertEqual(g["counts"], {"l": "unknown", "t": 3})
+        self.assertEqual([s["tipo"] for s in g["steps"]], ["lint", "test"])
+        self.assertIn("holdout", g)
+
+    def write_canary(self, f, result="pass", checks_text=None):
+        cfg = json.loads((f.repo / "factory" / "config.json").read_text(encoding="utf-8"))
+        text = checks_text if checks_text is not None else (f.repo / "factory" / "checks.sh").read_text(encoding="utf-8")
+        (f.repo / "factory" / "canary.json").write_text(json.dumps({
+            "checks_sha256": hashlib.sha256(text.encode("utf-8")).hexdigest(),
+            "commands_sha256": hashlib.sha256(json.dumps(cfg.get("commands", {}), sort_keys=True, ensure_ascii=False).encode("utf-8")).hexdigest(),
+            "result": result}), encoding="utf-8")
+
+    def test_a_valid_canary_lifts_the_unknown_count_condition(self):
+        f = self.factory('fstep test "t" true')
+        self.write_canary(f)
+        f.drive()
+        self.assertEqual(f.load(f.jobs()[0])["stage"], "merged")
+
+    def test_canary_for_another_checks_sh_or_not_approved_does_not_count(self):
+        for kind in ("otro-hash", "no-aprobado"):
+            with self.subTest(kind):
+                with tempfile.TemporaryDirectory() as td:
+                    f = Factory(td, backlog=["Algo"], cfg_over={"safety": {}})
+                    self.set_checks(f, self.checks_sh('fstep test "t" true'))
+                    self.write_canary(f, "fail" if kind == "no-aprobado" else "pass", "#!/bin/sh\n" if kind == "otro-hash" else None)
+                    f.drive()
+                    self.assertEqual(f.load(f.jobs()[0])["parked_kind"], "gate-vacuous")
+
+    def test_regate_runs_the_gate_again_after_fixing_checks(self):
+        f = self.factory('fstep test "t" true')
+        jid = self.assert_parked_vacuous(f, "conteo de tests desconocido")
+        self.set_checks(f, self.checks_sh('fstep test "t" echo "2 passed"'))
+        r = f.job("regate", jid)
+        self.assertEqual(f.load(jid)["stage"], "gate", r.stdout)
+        f.drive()
+        self.assertEqual(f.load(jid)["stage"], "merged")
+
+    def test_regate_and_gate_refuse_jobs_in_the_wrong_stage(self):
+        f = self.factory('fstep test "t" echo "2 passed"')
+        f.tick()
+        jid = f.jobs()[0]
+        self.assertIn("regate solo aplica", f.job("regate", jid, check=False).stderr)
+        self.assertIn("gate solo aplica a jobs en la etapa gate", f.job("gate", jid, check=False).stderr)
+
+    def canary_factory(self, step):
+        f = Factory(self.tmp, backlog=["Algo"], cfg_over={"safety": {}})
+        self.set_checks(f, self.checks_sh(step))
+        return f
+
+    def run_canary(self, f):
+        r = f.job("canary", check=False)
+        res = json.loads((f.repo / "factory" / "canary.json").read_text(encoding="utf-8"))
+        wts = sh(["git", "worktree", "list"], f.repo, env=f.env).stdout.strip().splitlines()
+        self.assertEqual(len(wts), 1, "el worktree temporal del canario debe borrarse")
+        return r, res
+
+    def test_canary_passes_when_a_test_step_fails_on_broken_code(self):
+        py = Path(sys.executable).as_posix()
+        f = self.canary_factory(f"fstep test \"compila\" bash -c '\"{py}\" -m py_compile src/api/app.py && echo \"1 passed\"'")
+        r, res = self.run_canary(f)
+        self.assertEqual((r.returncode, res["result"], res["control_exit"]), (0, "pass", 0), r.stderr)
+        self.assertEqual(res["broken_files"], ["src/api/app.py"])
+        self.assertEqual([s["tipo"] for s in res["broken_steps"]], ["test"])
+        self.assertEqual(res["checks_sha256"], hashlib.sha256((f.repo / "factory" / "checks.sh").read_bytes()).hexdigest())
+
+    def test_canary_fails_when_nothing_detects_broken_code(self):
+        r, res = self.run_canary(self.canary_factory('fstep test "siempre" echo "1 passed"'))
+        self.assertEqual((r.returncode, res["result"]), (1, "fail"))
+
+    def test_canary_is_not_approved_when_the_base_is_already_red(self):
+        r, res = self.run_canary(self.canary_factory('fstep test "rojo" false'))
+        self.assertEqual((r.returncode, res["result"]), (1, "base_red"))
+        self.assertNotEqual(res["control_exit"], 0)
+
+    def test_canary_without_source_files(self):
+        f = self.canary_factory('fstep test "t" echo "1 passed"')
+        sh(["git", "rm", "-q", "src/api/app.py"], f.repo, env=f.env)
+        sh(["git", "commit", "-q", "-m", "sin fuente"], f.repo, env=f.env)
+        r, res = self.run_canary(f)
+        self.assertEqual((r.returncode, res["result"]), (1, "no_source"))
+
+    def test_doctor_flags_checks_without_fstep_and_the_template(self):
+        f = Factory(self.tmp, backlog=["Algo"], cfg_over={"safety": {}})  # CHECKS de la prueba: sin fstep
+        d = f.job("doctor", check=False)
+        self.assertIn("no usa fstep", d.stdout + d.stderr)
+        self.set_checks(f, self.checks_sh('fstep test "t" echo "1 passed"', marker=True))
+        d = f.job("doctor", check=False)
+        self.assertIn("sigue siendo la plantilla", d.stdout + d.stderr)
 
 
 if __name__ == "__main__":
