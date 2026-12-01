@@ -1,5 +1,13 @@
 #!/usr/bin/env bash
 # factory/bin/guard — hook PreToolUse de Claude Code (ver guard.py).
+# Falla cerrado para los agentes de la fábrica: si guard.py no arranca (ImportError, intérprete ausente)
+# o termina con un código distinto de 0 y de 2, decide solo con FACTORY_AGENT (que no depende de ningún
+# archivo): con agente de la fábrica sale con 2 (bloquea); sin él, sale con 0 (no rompe tu sesión normal).
 export PYTHONUTF8=1  # Windows: E/S en UTF-8 (el estado y los mensajes tienen acentos)
 for PY in python3 python; do command -v "$PY" >/dev/null 2>&1 && "$PY" -c "" 2>/dev/null && break; done  # Windows: python3 puede ser el stub de la Store
-exec "$PY" "$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/guard.py"
+"$PY" "$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/guard.py"
+rc=$?
+case "$rc" in 0|2) exit "$rc" ;; esac
+echo "factory guard: guard.py terminó con código $rc (no se pudo decidir)" >&2
+if [ -n "${FACTORY_AGENT:-}" ]; then exit 2; fi
+exit 0

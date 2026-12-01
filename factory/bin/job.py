@@ -23,12 +23,12 @@ from contextlib import contextmanager
 from datetime import datetime, timezone
 from pathlib import Path
 
+sys.dont_write_bytecode = True  # un módulo importado dejaría factory/bin/__pycache__ y ensuciaría el checkout que do_merge exige limpio
+import safety  # noqa: E402  (candado de archivo portable y valores por defecto de `safety`; mismo directorio)
+
 VERSION = 4
 RISK = {"low": 0, "medium": 1, "high": 2}
 MARK = "<!-- factory -->"
-SCRIPT_OWNED = {"job.json", "gate.json", "checks.md", "checks.log", "build.md",
-                "merge-checks.md", "merge-checks.log", "human-approval.md",
-                "needs-human.md", "issue.md", "tasks-errors.md", "active-locks.json"}
 
 
 # ----------------------------------------------------------------------------
@@ -110,24 +110,9 @@ def init():
 
 @contextmanager
 def factory_lock():
-    """Un solo proceso mutando el estado a la vez (flock en Unix, msvcrt en Windows)."""
-    fh = open(JOBS / ".lock", "a+")
-    try:
-        if os.name == "nt":
-            import msvcrt
-            fh.seek(0)
-            msvcrt.locking(fh.fileno(), msvcrt.LK_LOCK, 1)  # bloquea (reintenta ~10 s) hasta obtenerlo
-        else:
-            import fcntl
-            fcntl.flock(fh, fcntl.LOCK_EX)
+    """Un solo proceso mutando el estado a la vez (flock en Unix, msvcrt en Windows; ver safety.file_lock)."""
+    with safety.file_lock(JOBS / ".lock"):
         yield
-    finally:
-        if os.name == "nt":
-            fh.seek(0)
-            msvcrt.locking(fh.fileno(), msvcrt.LK_UNLCK, 1)
-        else:
-            fcntl.flock(fh, fcntl.LOCK_UN)
-        fh.close()
 
 
 def _find_bash():
