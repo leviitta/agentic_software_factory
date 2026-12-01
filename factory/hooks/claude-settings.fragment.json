@@ -16,8 +16,11 @@
   "permissions": {
     "allow": [
       "Bash(factory/bin/job:*)",
-      "Bash(git:*)",
-      "Bash(bash factory/checks.sh:*)"
+      "Bash(bash factory/checks.sh:*)",
+      "Bash(git status:*)",
+      "Bash(git diff:*)",
+      "Bash(git log:*)",
+      "Bash(git show:*)"
     ]
   }
 }

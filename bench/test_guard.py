@@ -154,6 +154,27 @@ class GuardCases(unittest.TestCase):
         self.assertEqual(r_imp.returncode, 2, "un ImportError de guard.py también bloquea al agente de la fábrica")
 
 
+class ShippedConfig(unittest.TestCase):
+    def test_config_json_ships_the_guard_block(self):
+        """factory/config.json trae el bloque safety (activa el guard estricto) y coincide con DEFAULTS."""
+        cfg = json.loads((ROOT / "factory" / "config.json").read_text(encoding="utf-8"))
+        self.assertEqual(cfg["safety"]["guard"]["bash_allow"], safety.DEFAULTS["guard"]["bash_allow"])
+        frag = json.loads((ROOT / "factory" / "hooks" / "claude-settings.fragment.json").read_text(encoding="utf-8"))
+        allow = frag["permissions"]["allow"]
+        self.assertNotIn("Bash(git:*)", allow, "el fragmento no debe autorizar todo git")
+        for pre in ("git status", "git diff", "git log", "git show"):
+            self.assertIn(f"Bash({pre}:*)", allow)
+
+    def test_implementer_profiles_do_not_ask_for_commits(self):
+        """La gate hace el commit: ningún perfil de implementador puede mandar hacerlo ni usar verification_cmd."""
+        for d in ("claude", "opencode"):
+            for f in sorted((ROOT / "agents" / d).glob("*-implementer.md")):
+                text = f.read_text(encoding="utf-8")
+                self.assertNotIn("Haz commit", text, f.name)
+                self.assertNotIn("verification_cmd", text, f.name)
+                self.assertIn("## Bash permitido", text, f.name)
+
+
 class SafetyModule(unittest.TestCase):
     def test_defaults_merge_and_null(self):
         self.assertIsNone(safety.get({}))

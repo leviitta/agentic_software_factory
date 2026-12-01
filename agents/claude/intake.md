@@ -25,5 +25,8 @@ Lee `AGENTS.md` (o `CLAUDE.md`) para las convenciones del repo. El prompt que re
 - Si un log llega resumido por Headroom, usa `mcp__headroom__headroom_retrieve` antes de re-ejecutar comandos.
 - Estilo: modo normal (sin Caveman); lo leen personas.
 
+## Bash permitido
+**Bash permitido** (el hook guard bloquea cualquier otro comando): `git log|show` (de lectura).
+
 ## Reglas específicas
 Líneas 1-3 obligatorias: decisión, `Risk: low|medium|high`, `Surfaces: ...`. El script solo lee ese encabezado: lo que cites del issue más abajo no puede cambiar el riesgo.

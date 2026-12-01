@@ -312,6 +312,39 @@
       "ref": ""
     }
   },
+  "safety": {
+    "guard": {
+      "bash_allow": {
+        "implementer": [
+          ["bash", "factory/checks.sh", "--fast"],
+          ["git", "status", "*"],
+          ["git", "diff", "*"],
+          ["git", "log", "*"],
+          ["git", "show", "*"]
+        ],
+        "reviewer": [
+          ["git", "status", "*"],
+          ["git", "diff", "*"],
+          ["git", "log", "*"],
+          ["git", "show", "*"]
+        ],
+        "intake": [
+          ["git", "log", "*"],
+          ["git", "show", "*"]
+        ],
+        "spec-writer": [
+          ["git", "log", "*"],
+          ["git", "show", "*"],
+          ["git", "status", "*"]
+        ],
+        "approver": [
+          ["git", "diff", "*"],
+          ["git", "log", "*"],
+          ["git", "show", "*"]
+        ]
+      }
+    }
+  },
   "runner": {
     "claude": "claude -p --agent {agent} --model {model} --output-format json --permission-mode acceptEdits --add-dir {root} --allowedTools \"Bash,Read,Write,Edit,MultiEdit,Glob,Grep\"",
     "opencode": "opencode run --agent {agent} --model {model_id} {prompt}",
