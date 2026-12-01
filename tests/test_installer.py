@@ -202,10 +202,10 @@ class InstallerTests(unittest.TestCase):
             return  # en Windows 'bash' del PATH suele ser el de WSL
         for t in (text, go, empty):
             f = self.root / "checks.sh"
-            f.write_text(t, encoding="utf-8", newline="\n")
+            f.write_bytes(t.encode("utf-8"))
             self.assertEqual(subprocess.run(["bash", "-n", str(f)]).returncode, 0)
         f = self.root / "checks.sh"
-        f.write_text(text, encoding="utf-8", newline="\n")
+        f.write_bytes(text.encode("utf-8"))
         rep = self.root / "report.tsv"
         r = subprocess.run(["bash", str(f), "--full"], env=dict(os.environ, FACTORY_CHECKS_REPORT=str(rep)), capture_output=True, text=True)
         self.assertEqual(r.returncode, 0, r.stderr)

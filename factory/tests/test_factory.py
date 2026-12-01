@@ -872,9 +872,9 @@ class GateTests(unittest.TestCase):
 
     def write_canary(self, f, result="pass", checks_text=None):
         cfg = json.loads((f.repo / "factory" / "config.json").read_text(encoding="utf-8"))
-        text = checks_text if checks_text is not None else (f.repo / "factory" / "checks.sh").read_text(encoding="utf-8")
+        data = checks_text.encode("utf-8") if checks_text is not None else (f.repo / "factory" / "checks.sh").read_bytes()  # bytes: en Windows read_text normaliza \r\n
         (f.repo / "factory" / "canary.json").write_text(json.dumps({
-            "checks_sha256": hashlib.sha256(text.encode("utf-8")).hexdigest(),
+            "checks_sha256": hashlib.sha256(data).hexdigest(),
             "commands_sha256": hashlib.sha256(json.dumps(cfg.get("commands", {}), sort_keys=True, ensure_ascii=False).encode("utf-8")).hexdigest(),
             "result": result}), encoding="utf-8")
 
