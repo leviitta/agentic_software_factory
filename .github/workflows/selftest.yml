@@ -30,6 +30,8 @@ jobs:
         run: uv run --no-project python scripts/gen_agents.py --check
       - name: instalador (install/uninstall exactos, rollback)
         run: uv run --no-project python tests/test_installer.py
+      - name: guard (casos adversariales, sin LLM y sin costo)
+        run: uv run --no-project python bench/test_guard.py
       - name: selftest sobre el código del repo
         run: factory/bin/selftest
       - name: instalar en un repo limpio (empaquetado + instalador), correr su selftest y desinstalar

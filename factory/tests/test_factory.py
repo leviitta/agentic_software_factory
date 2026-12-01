@@ -132,7 +132,7 @@ class Factory:
         g = lambda *a: sh(["git", *a], self.repo, env=self.env)
         g("init", "-q", "-b", "main")
         (self.repo / "factory" / "bin").mkdir(parents=True)
-        for f in ("job.py", "job", "guard.py"):
+        for f in ("job.py", "job", "guard.py", "guard", "safety.py", "run.py", "run"):
             shutil.copy(BIN / f, self.repo / "factory" / "bin" / f)
         (self.repo / "factory" / "config.json").write_text(json.dumps(make_config(mode, **(cfg_over or {})), indent=2))
         (self.repo / "factory" / "checks.sh").write_text(CHECKS)

@@ -12,6 +12,7 @@ total_cost_usd, lo anota en factory/jobs/<id>/costs.jsonl (costo medido, no esti
                              # (ojo: crea jobs y consume un reintento por artefacto pedido)
 """
 import json
+import os
 import shlex
 import subprocess
 import sys
@@ -62,7 +63,9 @@ def launch(sp, template, root, dry):
         print("DRY", sp["cwd"], " ".join(shlex.quote(c) for c in cmd))
         return
     t0 = time.time()
-    r = subprocess.run(cmd, cwd=sp["cwd"], input=stdin, capture_output=True, text=True, encoding="utf-8", errors="replace")
+    # El hook guard identifica a los agentes de la fábrica por estas variables (los hooks heredan el entorno).
+    env = dict(os.environ, FACTORY_AGENT=sp["agent"], FACTORY_JOB=sp["job"])
+    r = subprocess.run(cmd, cwd=sp["cwd"], input=stdin, capture_output=True, text=True, encoding="utf-8", errors="replace", env=env)
     (logs / f"{sp['agent']}-a{sp['attempt']}-{stamp}.log").write_text(r.stdout + "\n--- stderr ---\n" + r.stderr, encoding="utf-8")
     usd = None
     try:
