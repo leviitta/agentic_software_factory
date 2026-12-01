@@ -4,3 +4,4 @@ __pycache__/
 .factory-backup/
 .worktrees/
 factory/jobs/
+bench/results/
