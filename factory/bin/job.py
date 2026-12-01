@@ -870,7 +870,70 @@ def model_for(agent, alias=None):
     return alias, table.get(alias, "")
 
 
+# ----------------------------------------------------------------------------
+# Topes de gasto (safety.budget): por job, por día y por semana
+# ----------------------------------------------------------------------------
+def _num(v):
+    return isinstance(v, (int, float)) and not isinstance(v, bool)
+
+
+def spend_report(job):
+    """Gasto del job y de la ventana de día y de semana (UTC) frente a sus topes; None sin bloque `safety`.
+    Cuenta el costo medido y el estimado; una línea sin costo (histórica) no suma. Un aumento diario o semanal
+    (entrada `raise` del libro) sube el tope de la ventana en curso y deja de contar al empezar la siguiente."""
+    sf = safety.get(CFG)
+    if sf is None:
+        return None
+    b = sf.get("budget") or {}
+    caps = {"job": b.get("per_job_usd"), "day": b.get("per_day_usd"), "week": b.get("per_week_usd")}
+    spent, by = {"job": 0.0}, {}
+    cp = jdir(job) / "costs.jsonl"
+    if cp.is_file():
+        for line in cp.read_text(encoding="utf-8", errors="replace").splitlines():
+            try:
+                e = json.loads(line)
+            except ValueError:
+                continue
+            if isinstance(e, dict) and _num(e.get("usd")):
+                spent["job"] += e["usd"]
+                key = f"{e.get('stage') or '?'}/{e.get('agent') or '?'}"
+                by[key] = by.get(key, 0.0) + e["usd"]
+    now_dt = datetime.now(timezone.utc)
+    for scope in ("day", "week"):
+        total = raised = 0.0
+        for e in safety.read_spend(REPO / "factory", safety.window_start(now_dt, scope)):
+            if not _num(e.get("usd")):
+                continue
+            if e.get("type") == "raise":
+                raised += e["usd"] if e.get("scope") == scope else 0.0
+            else:
+                total += e["usd"]
+        spent[scope] = total
+        if caps[scope] is not None:
+            caps[scope] += raised
+    if caps["job"] is not None:
+        caps["job"] += float(job.get("budget_extra_usd") or 0)
+    over = [s for s in ("job", "day", "week") if caps[s] is not None and spent[s] >= caps[s]]
+    return {"spent": spent, "caps": caps, "over": over, "by": by}
+
+
+BUDGET_NAMES = {"job": "por job", "day": "diario", "week": "semanal"}
+
+
+def budget_check(job):
+    """Se llama al empezar make_spawn, antes de contar el spawn: estaciona el job si algún tope ya se alcanzó."""
+    r = spend_report(job)
+    if not r or not r["over"]:
+        return
+    first = "; ".join(f"tope {BUDGET_NAMES[s]} alcanzado: ${r['spent'][s]:.2f} de ${r['caps'][s]:.2f}" for s in r["over"])
+    detail = ", ".join(f"{k} ${v:.2f}" for k, v in sorted(r["by"].items(), key=lambda kv: -kv[1])) or "sin gasto registrado en este job"
+    raise NeedsHuman(f"{first}\nDesglose del job por etapa/agente: {detail}\n"
+                     f"Sube el tope con `factory/bin/job raise-budget {job['id']} <usd> [--scope job|day|week]`, o reanuda con "
+                     f"`factory/bin/job resume {job['id']}` si ya está bajo todos los topes.", "budget")
+
+
 def make_spawn(job, agent, output, contract, lines, model_alias=None, port=None, cwd=None):
+    budget_check(job)
     key = str(Path(output).relative_to(jdir(job)))
     n = job["spawns"].get(key, 0) + 1
     limit = int(CFG.get("max_agent_retries", 2)) + 1
@@ -911,6 +974,7 @@ def prev_feedback_lines(job):
 # Aparcar, cerrar y limpiar
 # ----------------------------------------------------------------------------
 def park_human(job, reason, kind="blocked"):
+    job["parked_from"] = job["stage"]  # raise-budget y resume devuelven el job a esta etapa
     job["parked_reason"] = reason
     job["parked_kind"] = kind
     job["parked_at"] = now()
@@ -1391,6 +1455,68 @@ def cmd_approve(args):
     print(line)
 
 
+def _require_budget_park(job):
+    if job["stage"] != "needs-human" or job.get("parked_kind") != "budget":
+        raise Refused(f"solo aplica a jobs estacionados por presupuesto (está en {job['stage']}, parked_kind={job.get('parked_kind')}); "
+                      "usa feedback o approve según corresponda")
+    dest = job.get("parked_from")
+    if not dest:
+        raise Refused("el job no registra la etapa de la que se estacionó (parked_from); usa feedback para un intento nuevo")
+    if dest not in sm()["transitions"].get("needs-human", []):
+        raise Refused(f"la config no tiene la transición needs-human -> {dest}; ejecuta `software-factory init --write` "
+                      "para actualizar state_machine.transitions")
+    return dest
+
+
+def _resume_after_budget(job, dest, note):
+    """Devuelve el job a la etapa de la que se estacionó, si ya está bajo todos los topes. Devuelve el mensaje a imprimir."""
+    r = spend_report(job)
+    if r and r["over"]:
+        save_job(job)
+        s = r["over"][0]
+        return (f"{job['id']}: sigue sobre el tope {BUDGET_NAMES[s]} (${r['spent'][s]:.2f} de ${r['caps'][s]:.2f}); "
+                "queda estacionado. Sube ese tope con raise-budget.")
+    alloc_slot(job)
+    job["parked_reason"] = None
+    job["parked_kind"] = None
+    line = transition(job, dest, note)
+    gh_label(job, remove=labels()["needs_human"])
+    save_job(job)
+    return line
+
+
+def cmd_raise_budget(args):
+    try:
+        usd = float(args.get("usd", ""))
+    except ValueError:
+        raise Refused("uso: factory/bin/job raise-budget <id> <usd> [--scope job|day|week]")
+    scope = args.get("scope", "job")
+    if usd < 0 or scope not in BUDGET_NAMES:
+        raise Refused("uso: factory/bin/job raise-budget <id> <usd >= 0> [--scope job|day|week]")
+    with factory_lock():
+        job = load_job(args["id"])
+        dest = _require_budget_park(job)
+        if scope == "job":
+            job["budget_extra_usd"] = float(job.get("budget_extra_usd") or 0) + usd
+            save_job(job)
+        else:  # global: sube el tope de la ventana en curso para todos los jobs; queda en el libro
+            safety.append_spend(REPO / "factory", {"type": "raise", "scope": scope, "usd": usd, "at": safety.now_iso(), "job": job["id"]})
+        msg = _resume_after_budget(job, dest, f"raise-budget +${usd:.2f} ({scope})")
+    print(msg)
+
+
+def cmd_resume(args):
+    with factory_lock():
+        job = load_job(args["id"])
+        dest = _require_budget_park(job)
+        r = spend_report(job)
+        if r and r["over"]:
+            s = r["over"][0]
+            raise Refused(f"{job['id']} sigue sobre el tope {BUDGET_NAMES[s]} (${r['spent'][s]:.2f} de ${r['caps'][s]:.2f}); usa raise-budget")
+        msg = _resume_after_budget(job, dest, "resume: ya está bajo los topes")
+    print(msg)
+
+
 def cmd_reply(args):
     text = read_text_arg(args).strip()
     if not text:
@@ -1568,6 +1694,18 @@ def cmd_doctor(_args):
         errs.append(".worktrees/ no está en .gitignore")
     if not run(["git", "ls-files", "factory/bin/job.py", "factory/config.json"], cwd=REPO, check=False).stdout.strip():
         warns.append("factory/ no está commiteado en la base: los worktrees no tendrán la fábrica ni las rutas protegidas")
+    sf = safety.get(c)
+    if sf is not None:
+        miss = [d for d in ("intake", "spec", "gate", "review", "approve") if d not in c["state_machine"]["transitions"].get("needs-human", [])]
+        if miss:
+            errs.append("state_machine.transitions de needs-human no incluye " + ", ".join(miss) +
+                        ": raise-budget, resume y regate no podrán reanudar jobs (ejecuta `software-factory init --write`)")
+        b = sf.get("budget") or {}
+        oks.append("topes de gasto: " + ", ".join(f"{n} {'sin tope' if b.get(k) is None else '$' + format(b[k], 'g')}"
+                                                 for n, k in (("job", "per_job_usd"), ("día", "per_day_usd"), ("semana", "per_week_usd"))))
+        for e in safety.read_spend(REPO / "factory", safety.window_start(datetime.now(timezone.utc), "week")):
+            if e.get("type") == "raise":
+                warns.append(f"aumento de tope {e.get('scope')} +${e.get('usd')} el {e.get('at')} (job {e.get('job')}): se aplica solo a su ventana")
     integ = c.get("integrations", {})
     for name, skill in [("karpathy", "karpathy-guidelines"), ("ponytail", "ponytail"), ("caveman", "caveman"), ("graphify", "graphify")]:
         if integ.get(name, {}).get("enabled"):
@@ -1613,6 +1751,8 @@ USAGE = """factory/bin/job <comando>
   approve <id> [--file F]     aprobación humana -> merging
   reply <id> [--file F]       respuesta del autor (modo local) needs-info -> intake
   reject <id> [--file F]
+  raise-budget <id> <usd> [--scope job|day|week]   sube un tope de gasto y reanuda el job estacionado por presupuesto
+  resume <id>                 reanuda un job estacionado por presupuesto si ya está bajo todos los topes
   tasks <id> | tasks --file tasks.json
   route <id> | route --risk high --surfaces auth,ui
   gate <id>                   re-ejecuta el gate (diagnóstico)
@@ -1630,14 +1770,16 @@ def parse_args(argv):
     i = 0
     while i < len(rest):
         a = rest[i]
-        if a in ("--file", "--risk", "--surfaces") and i + 1 < len(rest):
+        if a in ("--file", "--risk", "--surfaces", "--scope") and i + 1 < len(rest):
             key = a[2:]
             args[key] = rest[i + 1] if key != "surfaces" else [s for s in rest[i + 1].split(",") if s]
             i += 2
             continue
         pos.append(a)
         i += 1
-    if cmd in ("tick", "feedback", "approve", "reply", "reject", "status", "gate") and not pos:
+    if cmd == "raise-budget" and len(pos) < 2:
+        sys.exit("uso: factory/bin/job raise-budget <id> <usd> [--scope job|day|week]")
+    if cmd in ("tick", "feedback", "approve", "reply", "reject", "status", "gate", "resume", "raise-budget") and not pos:
         sys.exit(f"uso: factory/bin/job {cmd} <job-id>")
     if cmd == "create":
         if not pos:
@@ -1645,6 +1787,8 @@ def parse_args(argv):
         args["ref"] = " ".join(pos)
     elif pos:
         args["id"] = pos[0]
+        if len(pos) > 1:
+            args["usd"] = pos[1]
     if cmd == "tasks" and not args.get("file") and not args.get("id"):
         sys.exit("uso: factory/bin/job tasks <id> | --file tasks.json")
     if cmd == "route" and not args.get("id") and args.get("risk") is None:
@@ -1655,7 +1799,7 @@ def parse_args(argv):
 COMMANDS = {"tick-all": cmd_tick_all, "tick": cmd_tick, "create": cmd_create, "feedback": cmd_feedback,
             "approve": cmd_approve, "reply": cmd_reply, "reject": cmd_reject, "queue": cmd_queue,
             "status": cmd_status, "summary": cmd_summary, "tasks": cmd_tasks, "route": cmd_route,
-            "gate": cmd_gate, "locks": cmd_locks, "doctor": cmd_doctor}
+            "gate": cmd_gate, "locks": cmd_locks, "doctor": cmd_doctor, "raise-budget": cmd_raise_budget, "resume": cmd_resume}
 
 
 def main(argv):
