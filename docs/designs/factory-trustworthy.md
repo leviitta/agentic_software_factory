@@ -567,7 +567,7 @@ Cada alternativa fue descartada por el autor del documento por la razón que se 
 
 *   **Pros**: cada diseño sería más corto y revisable por separado.
 *   **Cons**: las piezas comparten `policy.autonomy`, el bloque `safety`, `parked_kind`, `parked_from` y los comandos nuevos, que habría que repetir o referenciar; y `init` universal es requisito de seguridad de `supervised`, porque sin superficies que coincidan la regla de aprobación humana no dispara.
-*   **Reason for Rejection**: las piezas comparten `policy.autonomy`, el bloque `safety`, `parked_kind`, `parked_from` y los comandos nuevos; dividir obliga a repetirlos o a referenciarlos entre documentos, y `init` es requisito de `supervised` porque sin superficies que coincidan la regla de aprobación humana no dispara. El autor lo decidió así tras el brainstorm ([`concepts_brief.md`](../../concepts_brief.md), sección "Key Decisions & Staging for Next Steps"). El riesgo declarado es que G7 y G8 se diseñen antes de tener los datos del PR 0; el orden de entrega los pone al final.
+*   **Reason for Rejection**: las piezas comparten `policy.autonomy`, el bloque `safety`, `parked_kind`, `parked_from` y los comandos nuevos; dividir obliga a repetirlos o a referenciarlos entre documentos, y `init` es requisito de `supervised` porque sin superficies que coincidan la regla de aprobación humana no dispara. El autor lo decidió así tras el brainstorm ([`concepts_brief.md`](../../concepts_brief.md), sección "Key Decisions & Staging for Next Steps"). El riesgo declarado es que G7 y G9 se diseñen antes de tener los datos del PR 0; el orden de entrega los pone al final.
 
 ### Alternative S: Sandbox del sistema operativo para los agentes
 
