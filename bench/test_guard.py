@@ -186,6 +186,37 @@ class SafetyModule(unittest.TestCase):
         self.assertTrue(s["guard"]["bash_allow"]["implementer"], "los roles ausentes toman DEFAULTS")
         self.assertEqual(safety.DEFAULTS["budget"]["per_job_usd"], 5, "get() no debe mutar DEFAULTS")
 
+    def test_windows_and_timestamps(self):
+        from datetime import datetime, timezone
+        wed = datetime(2026, 12, 2, 15, 30, tzinfo=timezone.utc)  # un miércoles
+        self.assertEqual(safety.window_start(wed, "day"), datetime(2026, 12, 2, tzinfo=timezone.utc))
+        self.assertEqual(safety.window_start(wed, "week"), datetime(2026, 11, 30, tzinfo=timezone.utc), "la semana empieza el lunes UTC")
+        mon = datetime(2026, 11, 30, 0, 0, tzinfo=timezone.utc)
+        self.assertEqual(safety.window_start(mon, "week"), mon)
+        self.assertEqual(safety.parse_at("2026-12-02T10:00:00+00:00"), datetime(2026, 12, 2, 10, tzinfo=timezone.utc))
+        self.assertEqual(safety.parse_at("20261202T100000"), datetime(2026, 12, 2, 10, tzinfo=timezone.utc), "formato compacto de las líneas viejas")
+        self.assertIsNone(safety.parse_at("no es una fecha"))
+        self.assertIsNotNone(safety.parse_at(safety.now_iso()))
+
+    def test_spend_ledger_concurrent_appends_and_truncated_lines(self):
+        import threading
+        from datetime import datetime, timezone
+        with tempfile.TemporaryDirectory() as td:
+            fd = Path(td)
+            ths = [threading.Thread(target=safety.append_spend, args=(fd, {"at": safety.now_iso(), "job": f"j{i}", "usd": 1.0}))
+                   for i in range(20)]
+            [t.start() for t in ths]
+            [t.join() for t in ths]
+            with open(fd / "spend.jsonl", "a", encoding="utf-8") as fh:
+                fh.write('{"at": "2026-01-01T00:00:0')  # escritura interrumpida
+            got = safety.read_spend(fd)
+            self.assertEqual(sorted(e["job"] for e in got), sorted(f"j{i}" for i in range(20)), "ninguna línea se pierde ni se pisa")
+            old = {"at": "2020-01-01T00:00:00+00:00", "job": "viejo", "usd": 9}
+            (fd / "spend.jsonl").write_text(json.dumps(old) + "\n" + (fd / "spend.jsonl").read_text(encoding="utf-8"), encoding="utf-8")
+            since = datetime(2025, 1, 1, tzinfo=timezone.utc)
+            self.assertNotIn("viejo", [e["job"] for e in safety.read_spend(fd, since)])
+            self.assertEqual(safety.read_spend(Path(td) / "no-existe"), [])
+
     def test_file_lock_excludes_and_times_out(self):
         with tempfile.TemporaryDirectory() as td:
             lock = Path(td) / "l.lock"

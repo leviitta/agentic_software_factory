@@ -7,9 +7,12 @@ Regla única (docs/designs/factory-trustworthy.md, "Bloque de configuración nue
   * Si el bloque no existe, `get()` devuelve None y la fábrica conserva el comportamiento anterior.
 """
 import copy
+import json
 import os
 import time
 from contextlib import contextmanager
+from datetime import datetime, timedelta, timezone
+from pathlib import Path
 
 _READ_GIT = [["git", "status", "*"], ["git", "diff", "*"], ["git", "log", "*"], ["git", "show", "*"]]
 
@@ -95,3 +98,62 @@ def file_lock(path, timeout=None):
                     fcntl.flock(fh, fcntl.LOCK_UN)
         finally:
             fh.close()
+
+
+# ----------------------------------------------------------------------------
+# Libro de gasto central (factory/spend.jsonl) y ventanas de tiempo
+# ----------------------------------------------------------------------------
+def now_iso():
+    """Mismo formato que now() de job.py: YYYY-MM-DDTHH:MM:SS+00:00 (Python 3.9 lo parsea con fromisoformat)."""
+    return datetime.now(timezone.utc).isoformat(timespec="seconds")
+
+
+def parse_at(value):
+    """Acepta el formato de now() y el compacto %Y%m%dT%H%M%S de las líneas viejas de costs.jsonl (UTC)."""
+    text = str(value)
+    try:
+        return datetime.strptime(text, "%Y%m%dT%H%M%S").replace(tzinfo=timezone.utc)
+    except ValueError:
+        pass
+    try:
+        d = datetime.fromisoformat(text)
+    except ValueError:
+        return None
+    return d if d.tzinfo else d.replace(tzinfo=timezone.utc)
+
+
+def window_start(now, scope):
+    """Inicio de la ventana en UTC: 'day' a las 00:00; 'week' el lunes a las 00:00."""
+    d = now.astimezone(timezone.utc).replace(hour=0, minute=0, second=0, microsecond=0)
+    if scope == "week":
+        d -= timedelta(days=d.weekday())
+    return d
+
+
+def append_spend(factory_dir, entry):
+    """Agrega una línea a factory/spend.jsonl serializando con factory/spend.lock."""
+    fd = Path(factory_dir)
+    with file_lock(fd / "spend.lock"):
+        with open(fd / "spend.jsonl", "a", encoding="utf-8") as fh:
+            fh.write(json.dumps(entry, ensure_ascii=False) + "\n")
+
+
+def read_spend(factory_dir, since=None):
+    """Entradas del libro desde `since` (datetime UTC), en orden cronológico. Lee de atrás hacia adelante,
+    ignora líneas truncadas y se detiene al salir de la ventana (el archivo es solo de agregado)."""
+    p = Path(factory_dir) / "spend.jsonl"
+    if not p.is_file():
+        return []
+    out = []
+    for line in reversed(p.read_text(encoding="utf-8", errors="replace").splitlines()):
+        try:
+            e = json.loads(line)
+        except ValueError:
+            continue  # línea truncada por una escritura interrumpida
+        if not isinstance(e, dict):
+            continue
+        t = parse_at(e.get("at"))
+        if since is not None and t is not None and t < since:
+            break
+        out.append(e)
+    return out[::-1]

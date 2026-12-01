@@ -14,8 +14,10 @@ import subprocess
 import sys
 import tempfile
 import textwrap
+import time
 import unittest
 from datetime import datetime, timedelta, timezone
+from unittest import mock
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
@@ -553,6 +555,124 @@ class FactoryTests(unittest.TestCase):
                 self.assertEqual(jobmod.model_for("reviewer-code", "sonnet")[1], expected, h)
         finally:
             jobmod.CFG = old
+
+
+FAKE_AGENT = r'''import json, os, subprocess, sys, time
+mode = os.environ.get("FAKE_MODE", "")
+if mode == "hang":  # un agente colgado que además lanzó un proceso propio
+    child = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(120)"])
+    open(os.environ["FAKE_PIDFILE"], "w").write(str(child.pid))
+    time.sleep(120)
+elif mode == "cost":
+    print(json.dumps({"total_cost_usd": 0.0123, "usage": {"input_tokens": 5}, "is_error": False}))
+elif mode == "env":
+    print(json.dumps({"secret": os.environ.get("SECRET_TOKEN"), "agent": os.environ.get("FACTORY_AGENT"), "job": os.environ.get("FACTORY_JOB")}))
+else:
+    print("respuesta sin JSON")
+    for i in range(30):
+        print(f"linea {i} de stderr", file=sys.stderr)
+'''
+
+
+def _alive(pid):
+    try:
+        os.kill(pid, 0)
+    except OSError:
+        return False
+    try:  # un zombi no cuenta como vivo
+        return Path(f"/proc/{pid}/stat").read_text().split(")")[-1].split()[0] != "Z"
+    except OSError:
+        return True
+
+
+class RunLaunchTests(unittest.TestCase):
+    """run.launch: timeout, costo medido o estimado, libro central y scrub_env (sin pasar por job.py)."""
+
+    def setUp(self):
+        self._tmp = tempfile.TemporaryDirectory()
+        self.root = Path(self._tmp.name)
+        (self.root / "factory" / "jobs" / "j1").mkdir(parents=True)
+        self.fake = self.root / "fake_agent.py"
+        self.fake.write_text(FAKE_AGENT, encoding="utf-8")
+        self.tpl = f'"{Path(sys.executable).as_posix()}" "{self.fake.as_posix()}" {{agent}} {{prompt_file}}'
+        self.sp = {"job": "j1", "agent": "backend-implementer", "model": "sonnet", "model_id": "m-1", "stage": "build",
+                   "cwd": str(self.root), "attempt": 1, "prompt": "haz algo"}
+        sys.path.insert(0, str(BIN))
+        import run as runmod
+        import safety
+        self.run, self.safety = runmod, safety
+
+    def tearDown(self):
+        self._tmp.cleanup()
+
+    def sf(self, **over):
+        return self.safety.get({"safety": over})
+
+    def launch(self, mode, sf, **env):
+        with mock.patch.dict(os.environ, {"FAKE_MODE": mode, **env}):
+            self.run.launch(self.sp, self.tpl, self.root, False, sf)
+        costs = (self.root / "factory" / "jobs" / "j1" / "costs.jsonl").read_text(encoding="utf-8").splitlines()
+        return json.loads(costs[-1])
+
+    def test_measured_cost_is_recorded_and_goes_to_the_ledger(self):
+        line = self.launch("cost", self.sf())
+        self.assertEqual((line["usd"], line["measured"], line["estimated"]), (0.0123, True, False))
+        self.assertEqual(line["usage"], {"input_tokens": 5})
+        self.assertIs(line["is_error"], False)
+        self.assertEqual((line["stage"], line["agent"], line["exit"]), ("build", "backend-implementer", 0))
+        led = self.safety.read_spend(self.root / "factory")
+        self.assertEqual([(e["job"], e["usd"]) for e in led], [("j1", 0.0123)])
+
+    def test_unmeasured_spawn_is_estimated_never_free(self):
+        line = self.launch("", self.sf(budget={"unmeasured_usd_per_spawn": 2.5}))
+        self.assertEqual((line["usd"], line["measured"], line["estimated"]), (2.5, False, True))
+        self.assertEqual(len(line["stderr_tail"]), 20, "se guardan las últimas 20 líneas de stderr")
+        self.assertEqual(line["stderr_tail"][-1], "linea 29 de stderr")
+
+    def test_timeout_kills_the_whole_process_tree_and_estimates(self):
+        pidfile = self.root / "child.pid"
+        t0 = time.time()
+        line = self.launch("hang", self.sf(spawn_timeout_sec=2), FAKE_PIDFILE=str(pidfile))
+        self.assertLess(time.time() - t0, 30, "un agente colgado no debe bloquear a los demás")
+        self.assertEqual((line["exit"], line["measured"], line["estimated"], line["usd"]), ("timeout", False, True, 1.0))
+        if os.name != "nt":  # en Windows kill(pid, 0) no sirve para comprobar
+            pid = int(pidfile.read_text())
+            for _ in range(50):
+                if not _alive(pid):
+                    break
+                time.sleep(0.1)
+            self.assertFalse(_alive(pid), "el proceso hijo del agente sigue vivo tras el timeout")
+
+    def test_without_safety_block_behaves_as_before(self):
+        line = self.launch("", None)
+        self.assertIsNone(line["usd"])
+        self.assertEqual((line["measured"], line["estimated"]), (False, False))
+        self.assertFalse((self.root / "factory" / "spend.jsonl").exists(), "sin bloque safety no hay libro central")
+
+    def test_scrub_env_and_factory_identity(self):
+        log_dir = self.root / "factory" / "jobs" / "j1" / "logs"
+        self.launch("env", self.sf(scrub_env=["SECRET_TOKEN"]), SECRET_TOKEN="x")
+        out = json.loads(next(log_dir.glob("*.log")).read_text(encoding="utf-8").split("\n--- stderr")[0])
+        self.assertIsNone(out["secret"], "scrub_env debe quitar la variable del entorno del agente")
+        self.assertEqual((out["agent"], out["job"]), ("backend-implementer", "j1"))
+
+    def test_summary_separates_measured_estimated_and_unmeasured(self):
+        (self.root / "sumario").mkdir()
+        f = Factory(self.root / "sumario", backlog=["Algo"])
+        jid = f.tick()["log"][0].split()[0]
+        cp = f.repo / "factory" / "jobs" / jid / "costs.jsonl"
+        rows = [{"usd": 0.5}, {"usd": 1.0, "estimated": True, "measured": False}, {"usd": None}, {"agent": "x"}]
+        cp.write_text("".join(json.dumps(r) + "\n" for r in rows) + "linea truncada {", encoding="utf-8")
+        line = next(ln for ln in f.job("summary").stdout.splitlines() if ln.startswith(jid))
+        self.assertIn("costo medido=$0.500", line)
+        self.assertIn("estimado=$1.00 (1 spawns)", line)
+        self.assertIn("2 spawns no medidos", line)
+
+    def test_spawn_request_carries_the_stage(self):
+        (self.root / "etapa").mkdir()
+        f = Factory(self.root / "etapa", backlog=["Algo"])
+        out = f.drive(until=lambda fx, o: bool(o["spawn"]))
+        self.assertEqual(out["spawn"][0]["stage"], "intake")
 
 
 if __name__ == "__main__":

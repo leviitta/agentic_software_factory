@@ -21,7 +21,8 @@ SRC = _pkg / "data" if (_pkg / "data").is_dir() else _pkg.parent
 # harness -> destino de los perfiles de agente en el repo
 HARNESSES = {"claude": ".claude/agents", "opencode": ".opencode/agents", "codex": ".codex/agents",
              "antigravity": ".agents/agents", "pi": ".pi/agents"}
-GITIGNORE = ["factory/jobs/", ".factory-backup/", ".worktrees/", "graphify-out/"]
+GITIGNORE = ["factory/jobs/", "factory/spend.jsonl", "factory/spend.lock", "factory/canary.json", "factory/*.bak",
+             ".factory-backup/", ".worktrees/", "graphify-out/"]  # canary.json lo crea el PR 4 (por adelantado)
 BK = ".factory-backup"
 MANIFEST = f"{BK}/manifest.json"
 MERGED = {".gitignore", ".graphifyignore", ".claude/settings.json"}  # archivos del usuario donde solo añadimos
@@ -328,6 +329,13 @@ def uninstall(root, dry, force, purge_jobs):
             shutil.rmtree(jobs)
     elif jobs.is_dir() and any(jobs.iterdir()):
         print("  ! factory/jobs/ tiene jobs: se conserva (usa --purge-jobs para borrarlo)")
+    runtime = [root / "factory" / n for n in ("spend.jsonl", "spend.lock", "canary.json")] + sorted((root / "factory").glob("*.bak"))
+    if purge_jobs:  # libro de gasto, canario y copias .bak: estado de ejecución, no instalado por nosotros
+        for f in runtime:
+            if f.is_file():
+                print(f"  - {f.relative_to(root).as_posix()} (--purge-jobs)")
+                if not dry:
+                    f.unlink()
     if dry:
         print("Dry-run: nada cambió.")
         return {"dry_run": True, "kept": sorted(kept)}
