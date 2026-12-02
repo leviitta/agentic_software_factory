@@ -1203,5 +1203,130 @@ class StuckTests(unittest.TestCase):
         self.assertEqual(d.returncode, 1)
 
 
+FAKE_GIT = r'''#!/usr/bin/env python3
+# Delega en el git real, pero justo antes de publicar la base (update-ref o merge --ff-only) la mueve con un commit nuevo,
+# tantas veces como diga BUMP_FILE: simula a otra persona o proceso que avanza la base entre leerla y publicarla.
+import os, subprocess, sys
+REAL = os.environ["REAL_GIT"]
+a = sys.argv[1:]
+if (a[:1] == ["update-ref"] or ("merge" in a and "--ff-only" in a)) and os.path.exists(os.environ["BUMP_FILE"]):
+    n = int(open(os.environ["BUMP_FILE"]).read() or 0)
+    if n > 0:
+        open(os.environ["BUMP_FILE"], "w").write(str(n - 1))
+        out = lambda *x: subprocess.check_output([REAL, *x], text=True).strip()
+        tree, parent = out("rev-parse", "refs/heads/main^{tree}"), out("rev-parse", "refs/heads/main")
+        new = out("-c", "user.name=t", "-c", "user.email=t@t", "commit-tree", tree, "-p", parent, "-m", "la base se mueve")
+        subprocess.check_call([REAL, "update-ref", "refs/heads/main", new])
+sys.exit(subprocess.call([REAL, *a]))
+'''
+
+
+class LocalMergeTests(unittest.TestCase):
+    """Modo local: review.md y fast-forward de la base (update-ref si está inactiva, merge --ff-only si está activa)."""
+
+    def setUp(self):
+        self._tmp = tempfile.TemporaryDirectory()
+        self.tmp = self._tmp.name
+
+    def tearDown(self):
+        self._tmp.cleanup()
+
+    def g(self, f, *args):
+        return sh(["git", *args], f.repo, env=f.env).stdout.strip()
+
+    def merged_head(self, f, jid):
+        return (f.repo / "factory" / "jobs" / jid / "merge.md").read_text(encoding="utf-8").split("- HEAD: ")[1].split()[0]
+
+    def to_stage(self, f, stage):
+        f.drive(until=lambda fx, out: bool(fx.jobs()) and fx.load(fx.jobs()[0])["stage"] == stage)
+        return f.jobs()[0]
+
+    def fake_git(self, f, bumps):
+        d = Path(f.tmp) / "gitbin"
+        d.mkdir()
+        (d / "git").write_text(FAKE_GIT, encoding="utf-8")
+        (d / "git").chmod(0o755)
+        if os.name == "nt":
+            (d / "git.cmd").write_text(f'@echo off\r\n"{sys.executable}" "%~dp0git" %*\r\n', encoding="utf-8")
+        f.env["REAL_GIT"] = shutil.which("git", path=f.env["PATH"])
+        f.env["BUMP_FILE"] = str(Path(f.tmp) / "bumps")
+        Path(f.env["BUMP_FILE"]).write_text(str(bumps))
+        f.env["PATH"] = f"{d}{os.pathsep}{f.env['PATH']}"
+
+    def test_review_md_is_written_when_the_job_reaches_approve(self):
+        f = Factory(self.tmp, backlog=["Algo"])
+        jid = self.to_stage(f, "approve")
+        review = (f.repo / "factory" / "jobs" / jid / "review.md").read_text(encoding="utf-8")
+        for frag in (f"factory/{jid}", "diff_id", "## Cambios", "## Gate", "Costo del job", "no requerida por la política", "job approve"):
+            self.assertIn(frag, review)
+        self.assertRegex(review, r"diff_id: `[0-9a-f]{64}`")
+        f.drive()
+        self.assertEqual(f.load(jid)["stage"], "merged")
+
+    def test_active_clean_base_advances_by_fast_forward(self):
+        f = Factory(self.tmp, backlog=["Algo"])
+        f.drive()
+        jid = f.jobs()[0]
+        self.assertEqual(self.g(f, "rev-parse", "main"), self.merged_head(f, jid))
+        self.assertEqual(len(self.g(f, "rev-list", "--parents", "-n1", "main").split()), 2, "fast-forward: sin commit de merge nuevo")
+        self.assertTrue((f.repo / "src" / "api" / f"{jid.split('-', 1)[1]}.py").is_file(), "el directorio de trabajo activo se actualiza")
+
+    def test_inactive_base_advances_with_update_ref_without_touching_the_checkout(self):
+        f = Factory(self.tmp, backlog=["Algo"])
+        self.g(f, "switch", "-q", "-c", "otra")
+        f.drive()
+        jid = f.jobs()[0]
+        self.assertEqual(f.load(jid)["stage"], "merged")
+        self.assertEqual(self.g(f, "rev-parse", "main"), self.merged_head(f, jid))
+        self.assertEqual(self.g(f, "rev-parse", "--abbrev-ref", "HEAD"), "otra")
+        name = f"src/api/{jid.split('-', 1)[1]}.py"
+        self.assertFalse((f.repo / name).exists(), "el checkout está en otra rama: no cambia")
+        self.assertIn(name, self.g(f, "ls-tree", "-r", "--name-only", "main"))
+
+    def test_active_base_with_unsaved_changes_parks_and_can_be_approved_after_cleaning(self):
+        f = Factory(self.tmp, backlog=["Algo"])
+        jid = self.to_stage(f, "approve")
+        before = self.g(f, "rev-parse", "main")
+        (f.repo / "src" / "api" / "app.py").write_text("x = 'sin guardar'\n")
+        f.drive()
+        j = f.load(jid)
+        self.assertEqual((j["stage"], j["parked_kind"]), ("needs-human", "conflict"))
+        self.assertIn("cambios sin guardar", j["parked_reason"])
+        self.assertEqual(self.g(f, "rev-parse", "main"), before)
+        self.g(f, "checkout", "--", "src/api/app.py")
+        f.job("approve", jid, input="ya limpio\n")
+        f.drive()
+        self.assertEqual(f.load(jid)["stage"], "merged")
+
+    def test_base_that_moves_before_publishing_is_retried_without_losing_commits(self):
+        for inactive in (True, False):
+            with self.subTest(base_inactive=inactive):
+                with tempfile.TemporaryDirectory() as tmp:
+                    f = Factory(tmp, backlog=["Algo"])
+                    if inactive:
+                        self.g(f, "switch", "-q", "-c", "otra")
+                    self.fake_git(f, 1)
+                    f.drive()
+                    jid = f.jobs()[0]
+                    j = f.load(jid)
+                    self.assertEqual(j["stage"], "merged")
+                    self.assertEqual(j["merge_retries"], 0)
+                    self.assertIn("la base se mueve", self.g(f, "log", "main", "--format=%s"), "el commit que movió la base no se pierde")
+                    self.assertIn(f"src/api/{jid.split('-', 1)[1]}.py", self.g(f, "ls-tree", "-r", "--name-only", "main"))
+                    self.assertTrue(list((f.repo / "factory" / "jobs" / jid).glob("attempt-*/merge-checks.md")),
+                                    "la base cambió: se re-chequea antes de publicar")
+
+    def test_third_failed_publication_parks_the_job_as_conflict(self):
+        f = Factory(self.tmp, backlog=["Algo"])
+        self.g(f, "switch", "-q", "-c", "otra")
+        self.fake_git(f, 9)
+        f.drive()
+        j = f.load(f.jobs()[0])
+        self.assertEqual((j["stage"], j["parked_kind"]), ("needs-human", "conflict"))
+        self.assertIn("se movió 3 veces", j["parked_reason"])
+        self.assertEqual(j["merge_retries"], 0, "se reinicia al salir de merging")
+        self.assertNotIn(f"src/api/{f.jobs()[0].split('-', 1)[1]}.py", self.g(f, "ls-tree", "-r", "--name-only", "main"))
+
+
 if __name__ == "__main__":
     unittest.main(verbosity=2)

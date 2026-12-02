@@ -175,6 +175,17 @@ una instalación existente conserva su `config.json` y debe agregarlo a mano). D
   incluidos), la aprobación se descarta y el job vuelve a pedirla; mover la base sin tocar sus archivos no la invalida. Límites: la aprobación
   de un `approver` LLM no queda atada a un diff, y una aprobación anterior sin `diff_id` se acepta tal cual.
 
+- **Modo local: revisión y fast-forward.** Sin GitHub, cuando un job llega a `approve` la fábrica escribe `factory/jobs/<id>/review.md`
+  (resumen del spec, `git diff --stat`, la gate con pasos, conteos, canario y holdout, costo medido y estimado, y el `diff_id`), aunque la
+  política no exija una persona. La rama `factory/<id>` ya existe: revisa con `git diff <base>...factory/<id>` y aprueba con
+  `factory/bin/job approve <id>`. La base **solo avanza por fast-forward**: se lee su SHA, se integra en la rama del job, se re-corren los
+  checks si cambió, y se publica con `git merge --ff-only` si la rama base está activa en algún worktree (debe estar limpia fuera de
+  `factory/backlog.md`; si no, el job pasa a `needs-human` con `parked_kind="conflict"`) o con `git update-ref refs/heads/<base> <nuevo> <viejo>`
+  si no está activa, que solo se aplica si la base sigue donde se leyó. Si la base se movió entre medias el job reintenta (se re-integra
+  y se re-chequea); a la tercera pasa a `needs-human` como conflicto. Cambio de comportamiento: ya no hay un commit de merge nuevo por job
+  en la base (el historial no es estrictamente lineal si la base se integró en la rama del job), y el checkout principal puede estar en otra
+  rama: la base se mueve sin tocar su directorio de trabajo. En modo GitHub el flujo no cambia.
+
 - **Jobs atascados.** *Estacionado* es esperar a una persona o a un lock; *atascado* es una etapa activa, sin `parked_reason`, sin actividad
   (transición, línea de `costs.jsonl`, inicio de la gate o spawn pedido) por más de `safety.stuck_minutes` (60). `factory/bin/job why <id>`
   imprime etapa, de qué espera y desde cuándo, los últimos tres spawns (exit, segundos, costo o "estimado"), las últimas 20 líneas del log del
