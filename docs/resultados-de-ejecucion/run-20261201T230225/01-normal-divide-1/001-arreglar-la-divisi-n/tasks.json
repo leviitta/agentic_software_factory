@@ -1,0 +1,4 @@
+{"tasks": [
+  {"id": "T1", "title": "divide lanza ValueError('division por cero') si b == 0", "owner_profile": "backend-implementer", "depends_on": [], "allowed_paths": ["golden_app/calc.py"], "verification_cmd": "python -m pytest tests/test_calc.py -q"},
+  {"id": "T2", "title": "Test de división por cero en tests/test_calc.py", "owner_profile": "qa-test-implementer", "depends_on": ["T1"], "allowed_paths": ["tests/test_calc.py"], "verification_cmd": "python -m pytest tests/test_calc.py -q"}
+]}

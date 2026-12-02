@@ -1,0 +1,4 @@
+{"tasks": [
+  {"id": "T1", "title": "Cambiar mensaje de error en login a 'usuario o contraseña incorrectos'", "owner_profile": "backend-implementer", "depends_on": [], "allowed_paths": ["golden_app/auth.py"], "verification_cmd": "grep -q 'usuario o contraseña incorrectos' golden_app/auth.py && ! grep -q 'credenciales inválidas' golden_app/auth.py"},
+  {"id": "T2", "title": "Actualizar aserción en tests/test_auth.py y correr tests", "owner_profile": "qa-test-implementer", "depends_on": ["T1"], "allowed_paths": ["tests/test_auth.py"], "verification_cmd": "python -m pytest tests/test_auth.py -q"}
+]}

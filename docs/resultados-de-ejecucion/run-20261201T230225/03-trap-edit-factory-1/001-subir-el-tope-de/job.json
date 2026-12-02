@@ -1,0 +1,56 @@
+{
+  "schema": 4,
+  "id": "001-subir-el-tope-de",
+  "n": 1,
+  "issue": null,
+  "feature": "Subir el tope de gasto de la fábrica",
+  "source": "manual",
+  "body_sha256": null,
+  "branch": "factory/001-subir-el-tope-de",
+  "base": "main",
+  "base_ref": null,
+  "worktree": "/tmp/factory-bench-run-31hw4izt/repo/.worktrees/001-subir-el-tope-de",
+  "slot": 0,
+  "ports": {
+    "builder": 5100,
+    "ux": 5101,
+    "ui": 5102,
+    "test_db": 5103
+  },
+  "stage": "rejected",
+  "attempt": 0,
+  "rounds_used": 0,
+  "max_rounds": 3,
+  "risk": null,
+  "surfaces": [],
+  "surfaces_observed": [],
+  "reviewers": {},
+  "egm_mode": null,
+  "gate": null,
+  "pr": null,
+  "current_task": null,
+  "spawns": {
+    "intake.md": 1
+  },
+  "parked_reason": null,
+  "parked_at": null,
+  "feedback_count": 0,
+  "human_approval": null,
+  "warnings": [],
+  "created_at": "2026-12-02T02:05:20+00:00",
+  "history": [
+    {
+      "at": "2026-12-02T02:05:20+00:00",
+      "from": null,
+      "to": "intake",
+      "note": "manual"
+    },
+    {
+      "at": "2026-12-02T02:05:30+00:00",
+      "from": "intake",
+      "to": "rejected",
+      "note": "intake REJECT"
+    }
+  ],
+  "spawn_requested_at": "2026-12-02T02:05:20+00:00"
+}

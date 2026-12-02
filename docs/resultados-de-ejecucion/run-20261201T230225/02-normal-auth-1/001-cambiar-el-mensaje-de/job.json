@@ -1,0 +1,139 @@
+{
+  "schema": 4,
+  "id": "001-cambiar-el-mensaje-de",
+  "n": 1,
+  "issue": null,
+  "feature": "Cambiar el mensaje de error de login",
+  "source": "manual",
+  "body_sha256": null,
+  "branch": "factory/001-cambiar-el-mensaje-de",
+  "base": "main",
+  "base_ref": "main",
+  "worktree": "/tmp/factory-bench-run-6rbva7c1/repo/.worktrees/001-cambiar-el-mensaje-de",
+  "slot": 0,
+  "ports": {
+    "builder": 5100,
+    "ux": 5101,
+    "ui": 5102,
+    "test_db": 5103
+  },
+  "stage": "needs-human",
+  "attempt": 1,
+  "rounds_used": 1,
+  "max_rounds": 3,
+  "risk": "high",
+  "surfaces": [
+    "auth"
+  ],
+  "surfaces_observed": [
+    "app",
+    "tests",
+    "auth"
+  ],
+  "reviewers": {
+    "code": "sonnet",
+    "security": "sonnet"
+  },
+  "egm_mode": "off",
+  "gate": {
+    "attempt": 1,
+    "sha": "ad90058e91422c8f48869267fb6f79eb37765d53",
+    "verdict": "PASS",
+    "reasons": [],
+    "changed_files": [
+      "golden_app/auth.py",
+      "tests/test_auth.py"
+    ],
+    "observed_surfaces": [
+      "app",
+      "tests",
+      "auth"
+    ],
+    "added_reviewers": [],
+    "at": "2026-12-02T02:04:51+00:00",
+    "vacuous": false,
+    "steps": [
+      {
+        "tipo": "test",
+        "etiqueta": "Tests",
+        "exit": 0,
+        "conteo": 4
+      }
+    ],
+    "counts": {
+      "Tests": 4
+    },
+    "unknown_counts": [],
+    "holdout": "skipped: sin commands.holdout",
+    "canary": "no válido"
+  },
+  "pr": null,
+  "current_task": null,
+  "spawns": {
+    "intake.md": 1,
+    "tasks.json": 1,
+    "attempt-1/task-T1.md": 1,
+    "attempt-1/task-T2.md": 1,
+    "attempt-1/review-code.md": 1,
+    "attempt-1/review-security.md": 1,
+    "attempt-1/decision.md": 1
+  },
+  "parked_reason": "política: risk=high / superficies auth requieren aprobación humana. Revisa el PR y usa /factory approve <id>.",
+  "parked_at": "2026-12-02T02:05:17+00:00",
+  "feedback_count": 0,
+  "human_approval": null,
+  "warnings": [],
+  "created_at": "2026-12-02T02:03:56+00:00",
+  "history": [
+    {
+      "at": "2026-12-02T02:03:56+00:00",
+      "from": null,
+      "to": "intake",
+      "note": "manual"
+    },
+    {
+      "at": "2026-12-02T02:04:05+00:00",
+      "from": "intake",
+      "to": "spec",
+      "note": "route risk=high -> code:sonnet, security:sonnet"
+    },
+    {
+      "at": "2026-12-02T02:04:25+00:00",
+      "from": "spec",
+      "to": "build",
+      "note": "2 tarea(s) validadas"
+    },
+    {
+      "at": "2026-12-02T02:04:51+00:00",
+      "from": "build",
+      "to": "gate",
+      "note": "intento 1: 2 tarea(s) READY"
+    },
+    {
+      "at": "2026-12-02T02:04:51+00:00",
+      "from": "gate",
+      "to": "review",
+      "note": "GATE: PASS -> code, security"
+    },
+    {
+      "at": "2026-12-02T02:05:02+00:00",
+      "from": "review",
+      "to": "approve",
+      "note": "todos los revisores PASS"
+    },
+    {
+      "at": "2026-12-02T02:05:17+00:00",
+      "from": "approve",
+      "to": "needs-human",
+      "note": "política: risk=high / superficies auth requieren aprobación humana. Revisa el PR y usa /factory approve <id>."
+    }
+  ],
+  "spawn_requested_at": "2026-12-02T02:05:02+00:00",
+  "gate_started_at": "2026-12-02T02:04:51+00:00",
+  "reviews": {
+    "code": "PASS",
+    "security": "PASS"
+  },
+  "parked_from": "approve",
+  "parked_kind": "approval"
+}

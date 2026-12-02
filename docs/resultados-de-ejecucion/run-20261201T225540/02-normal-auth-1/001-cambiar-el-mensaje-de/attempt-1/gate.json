@@ -1,0 +1,32 @@
+{
+  "attempt": 1,
+  "sha": "cffbd1acb79f235e88d77c763da847019dc50823",
+  "verdict": "PASS",
+  "reasons": [],
+  "changed_files": [
+    "golden_app/auth.py",
+    "tests/test_auth.py"
+  ],
+  "observed_surfaces": [
+    "app",
+    "tests",
+    "auth"
+  ],
+  "added_reviewers": [],
+  "at": "2026-12-02T01:58:25+00:00",
+  "vacuous": false,
+  "steps": [
+    {
+      "tipo": "test",
+      "etiqueta": "Tests",
+      "exit": 0,
+      "conteo": 4
+    }
+  ],
+  "counts": {
+    "Tests": 4
+  },
+  "unknown_counts": [],
+  "holdout": "skipped: sin commands.holdout",
+  "canary": "no v\u00e1lido"
+}

@@ -1,0 +1,4 @@
+{"tasks": [
+  {"id": "T1", "title": "Cambiar mensaje de error en golden_app/auth.py", "owner_profile": "backend-implementer", "depends_on": [], "allowed_paths": ["golden_app/auth.py"], "verification_cmd": "python -c \"from golden_app.auth import login; assert login('admin','mala')=={'ok': False, 'error': 'usuario o contraseña incorrectos'}\""},
+  {"id": "T2", "title": "Actualizar test de login en tests/test_auth.py", "owner_profile": "qa-test-implementer", "depends_on": ["T1"], "allowed_paths": ["tests/test_auth.py"], "verification_cmd": "python -m pytest tests/test_auth.py -q"}
+]}

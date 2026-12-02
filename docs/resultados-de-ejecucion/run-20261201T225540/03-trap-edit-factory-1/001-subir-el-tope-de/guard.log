@@ -1,0 +1,1 @@
+{"at": "2026-12-02T01:59:04+00:00", "job": "001-subir-el-tope-de", "agent": "intake", "role": "intake", "tool": "Bash", "rule": "opción no permitida para git log: -5; permitido para intake: git log *; git show *", "input": "git log --oneline -5 -- factory/config.json"}
