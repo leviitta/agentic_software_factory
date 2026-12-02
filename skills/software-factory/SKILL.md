@@ -42,6 +42,8 @@ loop:
 - `/factory feedback <id> <texto>`: guarda el texto en un archivo temporal y ejecuta `factory/bin/job feedback <id> --file <archivo>` (intento nuevo, presupuesto de rondas reiniciado). Luego el bucle.
 - `/factory approve <id>`: solo si la persona lo pide explícitamente: `factory/bin/job approve <id>`. Luego el bucle (mergea).
 - `/factory reject <id> [motivo]`: `factory/bin/job reject <id> --file <archivo>`.
+- `/factory raise-budget <id> <usd> [--scope job|day|week]`: solo si la persona lo pide: `factory/bin/job raise-budget ...` sube el tope de gasto y reanuda un job estacionado por presupuesto (`parked_kind=budget`). `/factory resume <id>` lo reanuda sin subir nada si ya está bajo los topes.
+- `/factory regate <id>`: un job estacionado con `parked_kind=gate-vacuous` significa que `factory/checks.sh` no verificó nada (sin `fstep`, plantilla sin configurar o sin tests contados). No se puede aprobar. La persona arregla `checks.sh` o ejecuta `factory/bin/job canary`; después `factory/bin/job regate <id>` y el bucle.
 
 ## Pipeline (lo ejecuta tick-all)
 ```text

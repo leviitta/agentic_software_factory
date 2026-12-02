@@ -153,6 +153,17 @@ una instalación existente conserva su `config.json` y debe agregarlo a mano). D
   Una instalación existente debe agregar a `state_machine.transitions["needs-human"]` las salidas `intake`, `spec`, `gate`, `review` y
   `approve` (`doctor` lo marca como error si falta el bloque `safety` y esas transiciones).
 
+- **Gate que puede fallar.** Con el bloque `safety`, `factory/checks.sh` reporta cada paso con `fstep <lint|typecheck|test> <etiqueta> <comando>`
+  y la gate se declara **vacía**, sin fallar el job, cuando (1) no reportó ningún paso lint, typecheck ni test (p. ej. un `checks.sh` sin `fstep`),
+  (2) conserva la línea `# FACTORY-TEMPLATE-UNCONFIGURED` (la plantilla del paquete la trae: `software-factory init --write` la reemplaza por tus
+  comandos reales y la quita), o (3) los tests ejecutados suman cero o no se pudieron contar (runners reconocidos: pytest, jest, vitest, `go test`,
+  `cargo test`; los demás cuentan como desconocidos) **y no hay un canario válido**. Una gate vacía deja `verdict: "VACUOUS"`, pasa el job a
+  `needs-human` (`parked_kind="gate-vacuous"`) y **no se puede aprobar**. Para seguir, arregla `checks.sh` y ejecuta `factory/bin/job regate <id>`.
+  `factory/bin/job canary` demuestra que `checks.sh` falla ante código roto: en un worktree temporal desde la base hace una corrida de control
+  (debe salir con 0) y otra con un error de sintaxis en hasta 3 archivos fuente (debe fallar un paso `test`); guarda el resultado por hash de
+  `checks.sh` y de `commands` en `factory/canary.json`. Límites: el canario demuestra que el runner detecta código que no compila, no que los tests
+  detecten regresiones; un repo sin pasos `test` o sin archivos fuente no puede aprobarlo; `fstep test echo "5 passed"` engaña al conteo.
+
 ## Plataformas
 
 | Plataforma | Instalador | Fábrica (`factory/bin/*`) | Verificado en CI |

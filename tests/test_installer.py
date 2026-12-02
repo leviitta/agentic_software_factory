@@ -4,6 +4,7 @@ import contextlib
 import io
 import json
 import os
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -175,6 +176,45 @@ class InstallerTests(unittest.TestCase):
         self.assertNotIn(b"\n", (self.root / ".claude/settings.json").read_bytes().replace(b"\r\n", b""))
         run("uninstall", str(self.root))
         self.assertEqual(snapshot(self.root), before)
+
+    def test_checks_template_and_generator_share_the_fstep_block(self):
+        from software_factory import detect
+        text = (Path(__file__).resolve().parent.parent / "factory" / "checks.sh").read_text(encoding="utf-8")
+        block = text[text.index("# --- fstep (begin)"):text.index("# --- fstep (end)") + len("# --- fstep (end)")]
+        self.assertEqual(block, detect.FSTEP_SH, "factory/checks.sh y detect.FSTEP_SH deben ser el mismo código")
+        self.assertEqual(text.count("FACTORY-TEMPLATE-UNCONFIGURED"), 1, "la plantilla del paquete lleva el marcador una sola vez")
+
+    def test_render_checks_emits_fstep_splits_compound_commands_and_runs(self):
+        from software_factory import detect
+        d = {"stack": "python", "fast": [("Lint & format", "echo uno && echo dos"),
+                                         ("Unit", "echo '3 passed'")], "full_only": [("Integration", "echo '2 passed'")]}
+        text = detect.render_checks(d)
+        self.assertIn('fstep lint "Lint & format (1/2)" echo uno', text)
+        self.assertIn('fstep lint "Lint & format (2/2)" echo dos', text)
+        self.assertIn('if [[ "$MODE" == "--full" ]]', text)
+        self.assertNotIn(detect.TEMPLATE_MARK, text, "con pasos reales no queda el marcador de plantilla")
+        go = detect.render_checks({**d, "fast": [("Lint", 'test -z "$(gofmt -l .)" && go vet ./...')], "full_only": []})
+        self.assertIn("bash -c 'test -z \"$(gofmt -l .)\"'", go, "un tramo con comillas o $( ) va dentro de bash -c")
+        empty = detect.render_checks({"stack": "unknown", "fast": [], "full_only": []})
+        self.assertIn(detect.TEMPLATE_MARK, empty)
+        self.assertIn("no checks configured", empty)
+        if os.name == "nt" or not shutil.which("bash"):
+            return  # en Windows 'bash' del PATH suele ser el de WSL
+        for t in (text, go, empty):
+            f = self.root / "checks.sh"
+            f.write_bytes(t.encode("utf-8"))
+            self.assertEqual(subprocess.run(["bash", "-n", str(f)]).returncode, 0)
+        f = self.root / "checks.sh"
+        f.write_bytes(text.encode("utf-8"))
+        rep = self.root / "report.tsv"
+        r = subprocess.run(["bash", str(f), "--full"], env=dict(os.environ, FACTORY_CHECKS_REPORT=str(rep)), capture_output=True, text=True)
+        self.assertEqual(r.returncode, 0, r.stderr)
+        rows = [x.split("\t") for x in rep.read_text(encoding="utf-8").splitlines()]
+        self.assertIn(["test", "Unit", "0", "3"], rows)
+        self.assertIn(["test", "Integration", "0", "2"], rows)
+        rep.write_text("", encoding="utf-8")
+        r = subprocess.run(["bash", str(f), "--fast"], env=dict(os.environ, FACTORY_CHECKS_REPORT=str(rep)), capture_output=True, text=True)
+        self.assertNotIn(["test", "Integration", "0", "2"], [x.split("\t") for x in rep.read_text(encoding="utf-8").splitlines()], "--fast omite la integración")
 
     def test_runtime_files_are_ignored_and_purged_only_with_flag(self):
         run("install", str(self.root), "--harness", "claude")
