@@ -43,6 +43,7 @@ loop:
 - `/factory approve <id>`: solo si la persona lo pide explícitamente: `factory/bin/job approve <id>`. Luego el bucle (mergea).
 - `/factory reject <id> [motivo]`: `factory/bin/job reject <id> --file <archivo>`.
 - `/factory raise-budget <id> <usd> [--scope job|day|week]`: solo si la persona lo pide: `factory/bin/job raise-budget ...` sube el tope de gasto y reanuda un job estacionado por presupuesto (`parked_kind=budget`). `/factory resume <id>` lo reanuda sin subir nada si ya está bajo los topes.
+- `/factory approve <id>` tras `parked_kind=approval` con motivo "el diff cambió al integrar la base": la aprobación anterior se descartó; la persona revisa el diff nuevo antes de aprobar otra vez. Con `policy.autonomy: autonomous` solo `auth`/`payments` piden persona; `factory/bin/job doctor --check autonomy` valida las precondiciones.
 - `/factory regate <id>`: un job estacionado con `parked_kind=gate-vacuous` significa que `factory/checks.sh` no verificó nada (sin `fstep`, plantilla sin configurar o sin tests contados). No se puede aprobar. La persona arregla `checks.sh` o ejecuta `factory/bin/job canary`; después `factory/bin/job regate <id>` y el bucle.
 
 ## Pipeline (lo ejecuta tick-all)

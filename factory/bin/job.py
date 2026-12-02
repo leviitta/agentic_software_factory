@@ -329,10 +329,56 @@ def observed_surfaces(files):
     return out
 
 
+def autonomy():
+    return CFG.get("policy", {}).get("autonomy", "supervised")
+
+
 def human_required(job):
+    """supervised: toda la política human_approval. autonomous: solo sus superficies (auth/payments);
+    el riesgo alto por sí solo deja de exigir a una persona."""
     pol = CFG.get("policy", {}).get("human_approval", {})
     surf = set(job.get("surfaces", [])) | set(job.get("surfaces_observed", []))
-    return job.get("risk") in pol.get("risks", []) or bool(surf & set(pol.get("surfaces", [])))
+    by_surface = bool(surf & set(pol.get("surfaces", [])))
+    if autonomy() == "autonomous":
+        return by_surface
+    return job.get("risk") in pol.get("risks", []) or by_surface
+
+
+def diff_id(job, ref=None):
+    """SHA-256 de las líneas modo<TAB>ruta<TAB>blob_id de lo que cambia el job respecto de su merge-base.
+    Usa el blob id: cambia con cualquier cambio de contenido (incluidos espacios) y no con mover la base."""
+    wt = job["worktree"]
+    ref = ref or resolve_base_ref(fetch=False)
+    mb = git("merge-base", "HEAD", ref, cwd=wt)
+    raw = run(["git", "diff", "--raw", "--no-renames", "-z", mb, "HEAD"], cwd=wt).stdout
+    tok = raw.split("\0")
+    rows = []
+    for i in range(0, len(tok) - 1, 2):  # ":modo_old modo_new blob_old blob_new estado", ruta
+        meta = tok[i].lstrip(":").split()
+        rows.append(f"{meta[1]}\t{tok[i + 1]}\t{meta[3]}")
+    return hashlib.sha256("\n".join(sorted(rows, key=lambda r: r.split("\t")[1])).encode("utf-8")).hexdigest()
+
+
+def autonomy_problems():
+    """Precondiciones de policy.autonomy=autonomous; lista vacía si se cumplen."""
+    c, out = CFG, []
+    if safety.get(c) is None:
+        out.append("falta el bloque `safety` en config.json")
+    if c.get("harness", "claude") not in ("claude", "dual"):
+        out.append(f"harness '{c.get('harness')}' no tiene guard; usa claude o dual")
+    for name in ("auth", "payments"):
+        paths = (c.get("surfaces", {}).get(name) or {}).get("paths", [])
+        if not paths:
+            out.append(f"la superficie '{name}' no declara rutas")
+        elif not any((REPO / p.rstrip("/")).exists() for p in paths):
+            out.append(f"ninguna ruta de la superficie '{name}' existe en el repo ({', '.join(paths)})")
+    ck = REPO / "factory" / "checks.sh"
+    txt = ck.read_text(encoding="utf-8", errors="replace") if ck.is_file() else ""
+    if "fstep " not in txt:
+        out.append("factory/checks.sh no usa fstep")
+    if TEMPLATE_MARK in txt:
+        out.append("factory/checks.sh sigue siendo la plantilla (FACTORY-TEMPLATE-UNCONFIGURED)")
+    return out
 
 
 # ----------------------------------------------------------------------------
@@ -1417,6 +1463,10 @@ def do_merge(job, log):
             fail_round(job, f"checks fallan tras integrar la base ({whyc})", log)
             return None
         job["gate"]["sha"] = after
+    appr = job.get("human_approval") or {}
+    if human_required(job) and appr.get("diff_id") and diff_id(job, ref) != appr["diff_id"]:
+        job["human_approval"] = None  # un humano aprobó otro diff; nunca se fusiona uno distinto
+        raise NeedsHuman("el diff cambió al integrar la base; revisa el diff nuevo y vuelve a aprobar", "approval")
     if is_github():
         push_and_pr(job, draft=False)
         if not job.get("pr"):
@@ -1564,7 +1614,7 @@ def cmd_approve(args):
             raise Refused(f"no se puede aprobar: {why}. Usa feedback para re-gatear.")
         alloc_slot(job)
         who = git("config", "user.name", cwd=REPO, check=False) or os.environ.get("USER", "humano")
-        job["human_approval"] = {"by": who, "at": now(), "note": note}
+        job["human_approval"] = {"by": who, "at": now(), "note": note, "diff_id": diff_id(job), "head": worktree_state(job)[0]}
         (jdir(job) / "human-approval.md").write_text(f"HUMAN-APPROVE\n\n- Por: {who}\n- At: {now()}\n\n{note}\n", encoding="utf-8")
         job["parked_reason"] = None
         line = transition(job, "merging", f"aprobación humana de {who}")
@@ -1868,6 +1918,13 @@ def find_skill(name):
 def cmd_doctor(args):
     if args.get("canary"):
         return cmd_canary(args)
+    if args.get("check") == "autonomy":
+        probs = autonomy_problems() if autonomy() == "autonomous" else []
+        for pr in probs:
+            print(f"ERROR autonomous no permitido: {pr}")
+        sys.exit(1 if probs else 0)
+    if args.get("check"):
+        sys.exit(f"--check desconocido: {args['check']} (disponible: autonomy)")
     errs, warns, oks = [], [], []
     c = CFG
     offs = c["ports"]["offsets"]
@@ -1910,6 +1967,10 @@ def cmd_doctor(args):
         errs.append(".worktrees/ no está en .gitignore")
     if not run(["git", "ls-files", "factory/bin/job.py", "factory/config.json"], cwd=REPO, check=False).stdout.strip():
         warns.append("factory/ no está commiteado en la base: los worktrees no tendrán la fábrica ni las rutas protegidas")
+    if autonomy() not in ("supervised", "autonomous"):
+        errs.append(f"policy.autonomy debe ser supervised o autonomous (es '{autonomy()}')")
+    elif autonomy() == "autonomous":
+        errs.extend(f"policy.autonomy=autonomous no permitido: {pr}" for pr in autonomy_problems())
     sf = safety.get(c)
     if sf is not None:
         miss = [d for d in ("intake", "spec", "gate", "review", "approve") if d not in c["state_machine"]["transitions"].get("needs-human", [])]
@@ -1984,7 +2045,7 @@ USAGE = """factory/bin/job <comando>
   gate <id>                   re-ejecuta el gate (diagnóstico; solo jobs en la etapa gate)
   regate <id>                 job estacionado por gate vacía -> vuelve a ejecutar la gate
   canary                      prueba que checks.sh falla ante código roto y guarda factory/canary.json
-  doctor                      valida entorno y configuración
+  doctor [--check autonomy]   valida entorno y configuración (--check autonomy: solo las precondiciones de autonomous)
 """
 
 
@@ -2002,7 +2063,7 @@ def parse_args(argv):
             args["canary"] = True
             i += 1
             continue
-        if a in ("--file", "--risk", "--surfaces", "--scope") and i + 1 < len(rest):
+        if a in ("--file", "--risk", "--surfaces", "--scope", "--check") and i + 1 < len(rest):
             key = a[2:]
             args[key] = rest[i + 1] if key != "surfaces" else [s for s in rest[i + 1].split(",") if s]
             i += 2
