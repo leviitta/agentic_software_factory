@@ -143,6 +143,15 @@ una instalación existente conserva su `config.json` y debe agregarlo a mano). D
 - **Costo.** Cada spawn anota en `factory/jobs/<id>/costs.jsonl` y en `factory/spend.jsonl` su costo medido (`total_cost_usd`, solo
   claude) o, si no se pudo medir, la estimación fija `safety.budget.unmeasured_usd_per_spawn` marcada como `estimated`. `job summary`
   los muestra por separado y nunca como `$0`. `safety.scrub_env` lista variables (p. ej. `GH_TOKEN`) que se quitan del entorno del agente.
+- **Topes de gasto.** `safety.budget.per_job_usd`, `per_day_usd` y `per_week_usd` (5, 25 y 100 por defecto; `null` = sin tope; las ventanas
+  son UTC y la semana empieza el lunes). Antes de lanzar cada spawn se compara el gasto (medido y estimado) con los topes; si alguno se alcanzó,
+  el job pasa a `needs-human` con `parked_kind="budget"` y un desglose por etapa y agente. Para seguir:
+  `factory/bin/job raise-budget <id> <usd> [--scope job|day|week]` sube el tope y reanuda el job en la etapa donde se detuvo (`day` y `week`
+  suben el tope de la ventana en curso para todos los jobs y no reanudan a los demás: cada uno se reanuda con `raise-budget` o `resume`);
+  `factory/bin/job resume <id>` lo reanuda si ya está bajo todos los topes. Límites: el tope solo se evalúa **entre** spawns, así que el
+  sobrepaso posible es el costo de los spawns que ya estén en vuelo; un harness distinto de claude cuenta siempre con la estimación fija.
+  Una instalación existente debe agregar a `state_machine.transitions["needs-human"]` las salidas `intake`, `spec`, `gate`, `review` y
+  `approve` (`doctor` lo marca como error si falta el bloque `safety` y esas transiciones).
 
 ## Plataformas
 

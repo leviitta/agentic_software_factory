@@ -316,7 +316,11 @@
     "spawn_timeout_sec": 1800,
     "run_max_idle_sec": 7200,
     "scrub_env": [],
+    "stuck_minutes": 60,
     "budget": {
+      "per_job_usd": 5,
+      "per_day_usd": 25,
+      "per_week_usd": 100,
       "unmeasured_usd_per_spawn": 1.0
     },
     "guard": {
@@ -415,7 +419,12 @@
       "needs-human": [
         "build",
         "merging",
-        "rejected"
+        "rejected",
+        "intake",
+        "spec",
+        "gate",
+        "review",
+        "approve"
       ],
       "merged": [],
       "rejected": []

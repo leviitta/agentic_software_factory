@@ -675,5 +675,134 @@ class RunLaunchTests(unittest.TestCase):
         self.assertEqual(out["spawn"][0]["stage"], "intake")
 
 
+class BudgetTests(unittest.TestCase):
+    """Topes de gasto por job, día y semana (safety.budget) y los comandos raise-budget y resume."""
+
+    def setUp(self):
+        self._tmp = tempfile.TemporaryDirectory()
+        self.tmp = self._tmp.name
+        sys.path.insert(0, str(BIN))
+        import safety
+        self.safety = safety
+
+    def tearDown(self):
+        self._tmp.cleanup()
+
+    def make(self, budget, **over):
+        none = {"per_job_usd": None, "per_day_usd": None, "per_week_usd": None}
+        f = Factory(self.tmp, backlog=["Algo"], cfg_over={"safety": {"budget": {**none, **budget}}, **over})
+        return f, f.tick()["log"][0].split()[0]
+
+    def cost(self, f, jid, usd, stage="build", agent="backend-implementer", estimated=False):
+        with open(f.repo / "factory" / "jobs" / jid / "costs.jsonl", "a", encoding="utf-8") as fh:
+            fh.write(json.dumps({"at": self.safety.now_iso(), "stage": stage, "agent": agent, "usd": usd, "estimated": estimated}) + "\n")
+
+    def ledger(self, f, usd, days_ago=0, **extra):
+        at = (datetime.now(timezone.utc) - timedelta(days=days_ago)).isoformat(timespec="seconds")
+        self.safety.append_spend(f.repo / "factory", {"at": at, "job": "x", "usd": usd, **extra})
+
+    def parked(self, f, jid):
+        out = f.tick()
+        j = f.load(jid)
+        return out, j
+
+    def test_job_cap_parks_before_spawning_with_a_breakdown(self):
+        f, jid = self.make({"per_job_usd": 1.0})
+        self.cost(f, jid, 0.7, "build", "backend-implementer")
+        self.cost(f, jid, 0.6, "spec", "spec-writer")
+        out, j = self.parked(f, jid)
+        self.assertEqual(out["spawn"], [], "un job sobre su tope no debe lanzar más agentes")
+        self.assertEqual((j["stage"], j["parked_kind"], j["parked_from"]), ("needs-human", "budget", "intake"))
+        self.assertIn("tope por job alcanzado: $1.30 de $1.00", j["parked_reason"])
+        self.assertIn("build/backend-implementer $0.70", j["parked_reason"])
+        self.assertIn("spec/spec-writer $0.60", j["parked_reason"])
+
+    def test_estimated_spend_counts_and_lines_without_cost_do_not(self):
+        f, jid = self.make({"per_job_usd": 1.0})
+        with open(f.repo / "factory" / "jobs" / jid / "costs.jsonl", "a", encoding="utf-8") as fh:
+            fh.write(json.dumps({"agent": "x", "usd": None}) + "\nlinea truncada {\n")  # histórica y truncada: no suman
+        self.assertTrue(f.tick()["spawn"], "sin gasto contable no hay tope alcanzado")
+        self.cost(f, jid, 1.2, estimated=True)
+        out, j = self.parked(f, jid)
+        self.assertEqual((out["spawn"], j["parked_kind"]), ([], "budget"), "un spawn estimado cuenta contra el tope")
+
+    def test_day_and_week_caps_use_their_utc_windows(self):
+        f, jid = self.make({"per_day_usd": 25})
+        self.ledger(f, 30, days_ago=2)  # ya fuera de la ventana diaria
+        self.assertTrue(f.tick()["spawn"], "el gasto de hace dos días no cuenta para el tope diario")
+        self.ledger(f, 30)
+        out, j = self.parked(f, jid)
+        self.assertEqual(j["parked_kind"], "budget")
+        self.assertIn("tope diario alcanzado: $30.00 de $25.00", j["parked_reason"])
+        f2dir = tempfile.mkdtemp(dir=self.tmp)
+        f2 = Factory(f2dir, backlog=["Otro"], cfg_over={"safety": {"budget": {"per_job_usd": None, "per_day_usd": None, "per_week_usd": 100}}})
+        jid2 = f2.tick()["log"][0].split()[0]
+        self.ledger(f2, 200, days_ago=9)
+        self.assertTrue(f2.tick()["spawn"], "el gasto de hace 9 días no cuenta para el tope semanal")
+        self.ledger(f2, 101)
+        self.assertIn("tope semanal alcanzado", f2.tick() and f2.load(jid2)["parked_reason"])
+
+    def test_raise_budget_job_scope_resumes_the_job_where_it_stopped(self):
+        f, jid = self.make({"per_job_usd": 1.0})
+        self.cost(f, jid, 1.3)
+        self.parked(f, jid)
+        r = f.job("raise-budget", jid, "10")
+        self.assertEqual(r.returncode, 0, r.stderr)
+        j = f.load(jid)
+        self.assertEqual((j["stage"], j["parked_kind"], j["budget_extra_usd"]), ("intake", None, 10.0))
+        self.assertTrue(f.tick()["spawn"], "tras subir el tope el job vuelve a lanzar agentes")
+
+    def test_raise_budget_day_scope_writes_the_ledger_and_can_stay_parked(self):
+        f, jid = self.make({"per_day_usd": 25})
+        self.ledger(f, 30)
+        self.parked(f, jid)
+        r = f.job("raise-budget", jid, "2", "--scope", "day")
+        self.assertIn("sigue sobre el tope diario", r.stdout, "con $2 más el tope es 27 < 30: queda estacionado y lo dice")
+        self.assertEqual(f.load(jid)["stage"], "needs-human")
+        f.job("raise-budget", jid, "10", "--scope", "day")
+        self.assertEqual(f.load(jid)["stage"], "intake")
+        raises = [e for e in self.safety.read_spend(f.repo / "factory") if e.get("type") == "raise"]
+        self.assertEqual([(e["scope"], e["usd"]) for e in raises], [("day", 2.0), ("day", 10.0)])
+
+    def test_resume_only_when_under_all_caps(self):
+        f, jid = self.make({"per_day_usd": 25})
+        self.ledger(f, 30)
+        self.parked(f, jid)
+        r = f.job("resume", jid, check=False)
+        self.assertEqual(r.returncode, 1)
+        self.assertIn("sigue sobre el tope diario", r.stderr)
+        (f.repo / "factory" / "spend.jsonl").write_text("", encoding="utf-8")  # como si hubiera cambiado la ventana
+        r = f.job("resume", jid)
+        self.assertEqual(f.load(jid)["stage"], "intake", r.stdout)
+
+    def test_raise_and_resume_refuse_jobs_not_parked_by_budget(self):
+        f, jid = self.make({"per_job_usd": 1.0})
+        for cmd in (("raise-budget", jid, "5"), ("resume", jid)):
+            r = f.job(*cmd, check=False)
+            self.assertEqual(r.returncode, 1, cmd)
+            self.assertIn("solo aplica a jobs estacionados por presupuesto", r.stderr)
+        self.assertEqual(f.job("raise-budget", jid, check=False).returncode, 1, "falta el monto")
+
+    def test_missing_transitions_refuse_without_side_effects_and_doctor_flags_it(self):
+        sm = json.loads(json.dumps(REAL_CFG["state_machine"]))
+        sm["transitions"]["needs-human"] = ["build", "merging", "rejected"]  # config anterior a este cambio
+        f, jid = self.make({"per_day_usd": 25}, state_machine=sm)
+        self.ledger(f, 30)
+        self.parked(f, jid)
+        r = f.job("raise-budget", jid, "50", "--scope", "day", check=False)
+        self.assertEqual(r.returncode, 1)
+        self.assertIn("software-factory init --write", r.stderr)
+        self.assertFalse([e for e in self.safety.read_spend(f.repo / "factory") if e.get("type") == "raise"], "no debe quedar un aumento sin reanudar")
+        d = f.job("doctor", check=False)
+        self.assertIn("state_machine.transitions de needs-human no incluye", d.stdout + d.stderr)
+
+    def test_without_safety_block_there_is_no_cap(self):
+        f = Factory(self.tmp, backlog=["Algo"])
+        jid = f.tick()["log"][0].split()[0]
+        self.cost(f, jid, 9999)
+        self.assertTrue(f.tick()["spawn"])
+        self.assertNotEqual(f.load(jid)["stage"], "needs-human")
+
+
 if __name__ == "__main__":
     unittest.main(verbosity=2)
