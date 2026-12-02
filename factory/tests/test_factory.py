@@ -1076,5 +1076,132 @@ class AutonomyTests(unittest.TestCase):
         self.assertEqual(f.job("doctor", "--check", "autonomy", check=False).returncode, 0)
 
 
+class StuckTests(unittest.TestCase):
+    """Diagnóstico de atascos: done, why, status --stuck, errors.log, espera del candado y run_max_idle_sec."""
+
+    def setUp(self):
+        self._tmp = tempfile.TemporaryDirectory()
+        self.tmp = self._tmp.name
+
+    def tearDown(self):
+        self._tmp.cleanup()
+
+    def edit_job(self, f, jid, **fields):
+        path = f.repo / "factory" / "jobs" / jid / "job.json"
+        j = json.loads(path.read_text(encoding="utf-8"))
+        j.update(fields)
+        path.write_text(json.dumps(j), encoding="utf-8")
+        return j
+
+    def shared_spec(self, fx, sp, out):
+        (out.parent / "spec.md").write_text("# spec\n")
+        out.write_text(json.dumps({"tasks": [{"id": "T1", "title": "x", "owner_profile": "backend-implementer",
+                                              "depends_on": [], "allowed_paths": ["src/api/shared.py"]}]}))
+        return True
+
+    def test_done_is_true_only_when_everything_waits_for_a_person(self):
+        f = Factory(self.tmp, backlog=["Algo"])
+        out = f.drive({"approver": "ESCALATE\n\nfalta algo\n"})
+        self.assertEqual(f.load(f.jobs()[0])["stage"], "needs-human")
+        self.assertTrue(out["done"])
+
+    def test_done_is_false_while_a_job_waits_for_a_lock(self):
+        f = Factory(self.tmp, backlog=["Lock A", "Lock B"])
+        got = {}
+
+        def until(fx, out):
+            if any("lock:" in (w.get("reason") or "") for w in out["waiting"]):
+                got["out"] = out
+                return True
+            return False
+        f.drive({"spec-writer": self.shared_spec}, until=until)
+        self.assertFalse(got["out"]["done"], "un job esperando un lock de otro job activo no es 'terminado'")
+        waiter = next(j for j in map(f.load, f.jobs()) if j.get("parked_kind") == "lock")
+        self.assertIn("lock:", waiter["parked_reason"])
+        why = f.job("why", waiter["id"]).stdout
+        self.assertIn("espera al job", why)
+        self.assertIn("siguiente acción: espera al job dueño del lock", why)
+        f.drive({"spec-writer": self.shared_spec})
+        self.assertEqual([f.load(j)["stage"] for j in f.jobs()], ["merged", "merged"])
+        self.assertIsNone(f.load(waiter["id"])["parked_kind"], "al liberarse el lock se limpia parked_kind")
+
+    def test_status_stuck_and_why_for_an_idle_job(self):
+        f = Factory(self.tmp, backlog=["Algo"])
+        f.drive(until=lambda fx, out: bool(fx.jobs()) and fx.load(fx.jobs()[0])["stage"] == "build")
+        jid = f.jobs()[0]
+        self.assertIn("ningún job atascado", f.job("status", "--stuck").stdout)
+        old = "2020-01-01T00:00:00+00:00"
+        j = f.load(jid)
+        j["history"] = [{**h, "at": old} for h in j["history"]]
+        self.edit_job(f, jid, history=j["history"], created_at=old, spawn_requested_at=old)
+        self.assertIn(jid, f.job("status", "--stuck").stdout)
+        why = f.job("why", jid).stdout
+        self.assertIn("ATASCADO", why)
+        self.assertIn("siguiente acción: mira el log del último spawn", why)
+
+    def test_why_names_the_next_action_for_a_parked_job(self):
+        f = Factory(self.tmp, backlog=["Login"])
+        f.drive({"intake": "ACCEPT\nRisk: low\nSurfaces: auth\n", "spec-writer": self.shared_spec})
+        jid = f.jobs()[0]
+        self.assertEqual(f.load(jid)["parked_kind"], "approval")
+        why = f.job("why", jid).stdout
+        self.assertIn("parked_kind=approval", why)
+        self.assertIn(f"job approve {jid}", why)
+
+    def test_status_without_id_needs_stuck_and_why_needs_an_id(self):
+        f = Factory(self.tmp)
+        self.assertNotEqual(f.job("status", check=False).returncode, 0)
+        self.assertNotEqual(f.job("why", check=False).returncode, 0)
+
+    def test_tick_error_writes_the_full_traceback_to_errors_log(self):
+        f = Factory(self.tmp, backlog=["Algo"])
+        f.drive(until=lambda fx, out: bool(fx.jobs()) and fx.load(fx.jobs()[0])["stage"] == "build")
+        jid = f.jobs()[0]
+        adir = f.repo / "factory" / "jobs" / jid / "attempt-1"
+        shutil.rmtree(adir)
+        adir.write_text("no soy un directorio")  # mkdir del intento falla con FileExistsError (OSError) en el tick
+        f.drive()
+        j = f.load(jid)
+        self.assertEqual(j["parked_kind"], "error")
+        log = (f.repo / "factory" / "jobs" / jid / "errors.log").read_text(encoding="utf-8")
+        self.assertIn("Traceback", log)
+
+    def test_human_command_fails_fast_when_the_factory_is_busy(self):
+        f = Factory(self.tmp, backlog=["Algo"])
+        f.job("create", "Otro")
+        jobs = f.repo / "factory" / "jobs"
+        jid = f.jobs()[0]
+        with mock.patch.dict(os.environ, {}):
+            sys.path.insert(0, str(BIN))
+            sys.dont_write_bytecode = True
+            import safety
+            with safety.file_lock(jobs / ".lock"):
+                (jobs / ".lock.info").write_text(json.dumps({"pid": 4242, "at": "2020-01-01T00:00:00+00:00", "cmd": "tick-all"}))
+                t0 = time.time()
+                r = f.job("reject", jid, check=False)
+                waited = time.time() - t0
+        self.assertEqual(r.returncode, 1)
+        self.assertIn("ocupada ejecutando `tick-all`", r.stderr)
+        self.assertIn("pid 4242", r.stderr)
+        self.assertLess(waited, 60)
+        self.assertEqual(f.load(jid)["stage"], "intake", "el job no debe haberse tocado")
+
+    def test_run_gives_up_after_run_max_idle_sec(self):
+        f = Factory(self.tmp, cfg_over={"safety": {"run_max_idle_sec": 2}})
+        f.job("create", "Algo")
+        jid = f.jobs()[0]
+        self.edit_job(f, jid, parked_kind="error", parked_reason="boom")  # etapa activa que no avanza ni espera a una persona
+        r = sh([sys.executable, str(f.repo / "factory" / "bin" / "run.py")], f.repo, check=False, env=f.env)
+        self.assertEqual(r.returncode, 2)
+        self.assertIn("run_max_idle_sec", r.stderr)
+        self.assertIn("job why", r.stderr)
+
+    def test_doctor_requires_run_max_idle_above_the_timeouts(self):
+        f = Factory(self.tmp, cfg_over={"safety": {"run_max_idle_sec": 3000}})
+        d = f.job("doctor", check=False)
+        self.assertIn("run_max_idle_sec", d.stdout)
+        self.assertEqual(d.returncode, 1)
+
+
 if __name__ == "__main__":
     unittest.main(verbosity=2)

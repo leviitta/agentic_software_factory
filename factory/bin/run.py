@@ -164,10 +164,14 @@ def main(argv):
     harness = cfg.get("harness", "claude")
     template = cfg["runner"].get(harness) or cfg["runner"]["claude"]  # "dual" ejecuta con Claude
     last_wait = {}
+    last_progress = time.time()
+    idle_max = (sf or {}).get("run_max_idle_sec")
     while True:
         out = tick_all()
         for line in out.get("log", []):
             print(line)
+        if out.get("log") or out.get("spawn"):
+            last_progress = time.time()
         waiting = {w["job"]: w.get("reason") for w in out.get("waiting", [])}
         for job, why in waiting.items():  # explica la espera solo cuando cambia
             if last_wait.get(job) != why:
@@ -184,6 +188,10 @@ def main(argv):
         if out.get("done") or once or dry:
             break
         if not spawns:
+            if idle_max and time.time() - last_progress > idle_max:
+                print(f"run.py se rinde: {int(time.time() - last_progress)} s sin actividad de ningún job "
+                      f"(safety.run_max_idle_sec={idle_max}). Mira `factory/bin/job status --stuck` y `factory/bin/job why <id>`.", file=sys.stderr)
+                sys.exit(2)
             time.sleep(5)  # solo hay esperas (locks/slots): no quemar CPU
     subprocess.run([sys.executable, str(BIN / "job.py"), "summary"])
 

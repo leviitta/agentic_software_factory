@@ -110,10 +110,44 @@ def init():
 
 
 @contextmanager
-def factory_lock():
-    """Un solo proceso mutando el estado a la vez (flock en Unix, msvcrt en Windows; ver safety.file_lock)."""
-    with safety.file_lock(JOBS / ".lock"):
-        yield
+def factory_lock(wait=None, name="job"):
+    """Un solo proceso mutando el estado a la vez (flock en Unix, msvcrt en Windows; ver safety.file_lock).
+    wait: segundos máximos de espera (None = sin límite; tick/tick-all). Quien lo toma anota pid, hora y comando
+    en factory/jobs/.lock.info (archivo aparte, sin candado) para que `why` y `status --stuck` lo lean."""
+    info = JOBS / ".lock.info"
+    got = False
+    try:
+        with safety.file_lock(JOBS / ".lock", timeout=wait):
+            got = True
+            info.write_text(json.dumps({"pid": os.getpid(), "at": now(), "cmd": name}), encoding="utf-8")
+            try:
+                yield
+            finally:
+                try:
+                    info.unlink()
+                except OSError:
+                    pass
+    except TimeoutError:
+        if got:
+            raise
+        raise Refused(lock_busy_message())
+
+
+def lock_info():
+    """(pid, comando, segundos) de quien sostiene el candado, o None."""
+    try:
+        d = json.loads((JOBS / ".lock.info").read_text(encoding="utf-8"))
+        at = safety.parse_at(d["at"])
+        return d["pid"], d.get("cmd", "?"), int((datetime.now(timezone.utc) - at).total_seconds())
+    except (OSError, ValueError, KeyError, TypeError):
+        return None
+
+
+def lock_busy_message():
+    li = lock_info()
+    if not li:
+        return "la fábrica está ocupada; reintenta"
+    return f"la fábrica está ocupada ejecutando `{li[1]}` desde hace {li[2]} s (pid {li[0]}); reintenta"
 
 
 def _find_bash():
@@ -248,6 +282,47 @@ def transition(job, target, note=""):
     job.setdefault("history", []).append({"at": now(), "from": cur, "to": target, "note": note})
     save_job(job)
     return f"{job['id']} #{job.get('issue') or '-'}: {cur} -> {target}" + (f" ({note})" if note else "")
+
+
+def stuck_minutes():
+    return int((safety.get(CFG) or safety.DEFAULTS)["stuck_minutes"])
+
+
+def last_activity(job):
+    """Instante de la última actividad: transición, línea de costs.jsonl, inicio de la gate o spawn pedido."""
+    ats = [job.get("created_at"), job.get("gate_started_at"), job.get("spawn_requested_at")]
+    ats += [h.get("at") for h in job.get("history", [])[-1:]]
+    cp = jdir(job) / "costs.jsonl"
+    if cp.is_file():
+        for line in reversed(cp.read_text(encoding="utf-8", errors="replace").splitlines()):
+            try:
+                ats.append(json.loads(line).get("at"))
+                break
+            except ValueError:  # línea truncada
+                continue
+    ds = [d for d in (safety.parse_at(a) for a in ats if a) if d]
+    return max(ds) if ds else datetime.now(timezone.utc)
+
+
+def idle_minutes(job):
+    return (datetime.now(timezone.utc) - last_activity(job)).total_seconds() / 60
+
+
+def is_stuck(job):
+    """Etapa activa, sin parked_reason y sin actividad por más de stuck_minutes."""
+    return running(job) and not job.get("parked_reason") and idle_minutes(job) > stuck_minutes()
+
+
+def waits_for_human(job, jobs, seen=None):
+    """True si el job solo espera a una persona: needs-human/needs-info, o un lock cuyo dueño espera a una persona.
+    Un ciclo de locks no es una espera: es un atasco."""
+    if job["stage"] in ("needs-human", "needs-info"):
+        return True
+    if job.get("parked_kind") != "lock":
+        return False
+    seen = (seen or set()) | {job["id"]}
+    owners = [jobs[o] for o, _a, _b in lock_conflicts(job) if o in jobs]
+    return bool(owners) and all(o["id"] not in seen and waits_for_human(o, jobs, seen) for o in owners)
 
 
 def attempt_dir(job, attempt=None):
@@ -934,6 +1009,8 @@ def changed_files(job):
 
 
 def run_gate(job):
+    job["gate_started_at"] = now()
+    save_job(job)  # la gate puede durar minutos: que `why` y `status --stuck` vean que hay actividad
     adir = attempt_dir(job)
     autocommit(job, f"factory({job['id']}): attempt {job['attempt']}")
     files = changed_files(job)
@@ -1100,6 +1177,7 @@ def make_spawn(job, agent, output, contract, lines, model_alias=None, port=None,
     if n > limit:
         raise NeedsHuman(f"{agent} no produjo {key} con un contrato válido tras {limit} intentos")
     job["spawns"][key] = n
+    job["spawn_requested_at"] = now()  # un spawn en vuelo cuenta como actividad
     alias, model_id = model_for(agent, model_alias)
     prompt = "\n".join([header(job, agent, port), "",
                         f"Eres el subagente `{agent}`; sigue tu perfil.", *lines, "",
@@ -1191,6 +1269,8 @@ def parse_intake_header(path):
 # tick: avanza todo lo determinista y devuelve qué subagentes lanzar
 # ----------------------------------------------------------------------------
 def tick(job, log):
+    if job["stage"] != "needs-human" and job.get("parked_kind") == "error" and job.get("parked_reason"):
+        return {"wait": job["parked_reason"]}  # ya falló y no tiene a dónde estacionarse: no reintentar en cada tick
     for _ in range(25):
         try:
             res = step(job, log)
@@ -1199,11 +1279,19 @@ def tick(job, log):
             return {"wait": job["parked_reason"]}
         except (Refused, RuntimeError, subprocess.TimeoutExpired, OSError, ValueError, KeyError) as e:
             detail = "".join(traceback.format_exception_only(type(e), e)).strip()
+            try:
+                with open(jdir(job) / "errors.log", "a", encoding="utf-8") as fh:
+                    fh.write(f"--- {now()} etapa {job['stage']}\n{traceback.format_exc()}\n")
+            except OSError:
+                pass
             if job["stage"] in sm()["transitions"] and "needs-human" in sm()["transitions"].get(job["stage"], []):
                 log.append(park_human(job, f"error interno en etapa {job['stage']}: {detail}", "error"))
                 return {"wait": job["parked_reason"]}
+            job["parked_kind"] = "error"
+            job["parked_reason"] = f"error interno en etapa {job['stage']}: {detail}"
+            save_job(job)
             log.append(f"{job['id']}: error {detail}")
-            return {"wait": detail}
+            return {"wait": job["parked_reason"]}
         save_job(job)
         if res is None:
             continue
@@ -1264,7 +1352,10 @@ def step(job, log):
                 if conflicts:
                     o, a, b = conflicts[0]
                     job["parked_reason"] = f"lock: {a} choca con {b} del job {o}"
+                    job["parked_kind"] = "lock"
                     return {"wait": job["parked_reason"]}
+                if job.get("parked_kind") == "lock":
+                    job["parked_kind"] = None
                 job["parked_reason"] = None
                 refresh_worktree(job)
                 start_first_attempt(job)
@@ -1512,7 +1603,7 @@ def queue_candidates():
 
 def cmd_tick_all(_args):
     log, spawns, waiting = [], [], []
-    with factory_lock():
+    with factory_lock(name="tick-all"):
         tried, ticked = set(), set()
         for _ in range(int(CFG["concurrency"]) + 20):
             created = False
@@ -1545,14 +1636,17 @@ def cmd_tick_all(_args):
             if not created and not (progressed and free_slot() is not None and queue_candidates()):
                 break
         write_locks()
-    active = [j["id"] for j in all_jobs() if running(j)]
-    print(json.dumps({"spawn": spawns, "waiting": waiting, "log": log, "active": active,
-                      "done": not spawns and not any(j for j in all_jobs() if running(j) and j.get("parked_reason") is None)},
+    jobs = {j["id"]: j for j in all_jobs()}
+    active = [j["id"] for j in jobs.values() if running(j)]
+    pending = [j for j in jobs.values() if j["stage"] not in ("merged", "rejected")]
+    # done: nada que lanzar y todo job no terminal espera solo a una persona (un ciclo de locks es un atasco)
+    done = not spawns and all(waits_for_human(j, jobs) for j in pending)
+    print(json.dumps({"spawn": spawns, "waiting": waiting, "log": log, "active": active, "done": done},
                      indent=2, ensure_ascii=False))
 
 
 def cmd_tick(args):
-    with factory_lock():
+    with factory_lock(name="tick"):
         job = load_job(args["id"])
         log = []
         res = tick(job, log)
@@ -1561,7 +1655,7 @@ def cmd_tick(args):
 
 
 def cmd_create(args):
-    with factory_lock():
+    with factory_lock(10, "create"):
         ref = args["ref"]
         if is_github() and ref.isdigit():
             j = create_job(issue=int(ref))
@@ -1579,7 +1673,7 @@ def cmd_feedback(args):
     text = read_text_arg(args).strip()
     if not text:
         raise Refused("feedback vacío: pásalo por stdin o con --file")
-    with factory_lock():
+    with factory_lock(10, "feedback"):
         job = load_job(args["id"])
         if job["stage"] != "needs-human":
             raise Refused(f"feedback solo aplica a jobs en needs-human (está en {job['stage']})")
@@ -1602,7 +1696,7 @@ def cmd_feedback(args):
 
 def cmd_approve(args):
     note = read_text_arg(args).strip()
-    with factory_lock():
+    with factory_lock(10, "approve"):
         job = load_job(args["id"])
         if job["stage"] != "needs-human":
             raise Refused(f"approve solo aplica a jobs en needs-human (está en {job['stage']})")
@@ -1661,7 +1755,7 @@ def cmd_raise_budget(args):
     scope = args.get("scope", "job")
     if usd < 0 or scope not in BUDGET_NAMES:
         raise Refused("uso: factory/bin/job raise-budget <id> <usd >= 0> [--scope job|day|week]")
-    with factory_lock():
+    with factory_lock(10, "raise-budget"):
         job = load_job(args["id"])
         dest = _require_budget_park(job)
         if scope == "job":
@@ -1674,7 +1768,7 @@ def cmd_raise_budget(args):
 
 
 def cmd_resume(args):
-    with factory_lock():
+    with factory_lock(10, "resume"):
         job = load_job(args["id"])
         dest = _require_budget_park(job)
         r = spend_report(job)
@@ -1689,7 +1783,7 @@ def cmd_reply(args):
     text = read_text_arg(args).strip()
     if not text:
         raise Refused("respuesta vacía: pásala por stdin o con --file")
-    with factory_lock():
+    with factory_lock(10, "reply"):
         job = load_job(args["id"])
         if job["stage"] != "needs-info":
             raise Refused(f"reply solo aplica a jobs en needs-info (está en {job['stage']})")
@@ -1703,7 +1797,7 @@ def cmd_reply(args):
 
 def cmd_reject(args):
     text = read_text_arg(args).strip() or "Rechazado por una persona."
-    with factory_lock():
+    with factory_lock(10, "reject"):
         job = load_job(args["id"])
         if job["stage"] in ("merged", "rejected"):
             raise Refused(f"el job ya está en {job['stage']}")
@@ -1732,7 +1826,91 @@ def cmd_queue(_args):
         print(f"# no se pudo leer la cola de entrada: {e}")
 
 
+NEXT_ACTION = {
+    "approval": "revisa review.md y ejecuta `job approve {id}` o `job reject {id}`",
+    "budget": "`job raise-budget {id} <usd>` o `job resume {id}`",
+    "gate-vacuous": "arregla factory/checks.sh o ejecuta `job canary`, luego `job regate {id}`",
+    "conflict": "resuelve el conflicto o limpia el checkout, luego `job feedback {id}`",
+    "security": "lee needs-human.md y errors.log; `job feedback {id}` o `job reject {id}`",
+    "escalate": "lee needs-human.md y errors.log; `job feedback {id}` o `job reject {id}`",
+    "error": "lee needs-human.md y errors.log; `job feedback {id}` o `job reject {id}`",
+    "blocked": "lee needs-human.md y errors.log; `job feedback {id}` o `job reject {id}`",
+}
+
+
+def _spawn_lines(job, n=3):
+    cp = jdir(job) / "costs.jsonl"
+    rows = []
+    if cp.is_file():
+        for line in cp.read_text(encoding="utf-8", errors="replace").splitlines():
+            try:
+                rows.append(json.loads(line))
+            except ValueError:
+                pass
+    out = []
+    for r in rows[-n:]:
+        usd = r.get("usd")
+        cost = "sin costo" if usd is None else (f"~${usd:.2f} (estimado)" if r.get("estimated") else f"${usd:.3f}")
+        out.append(f"  {r.get('at', '?')} {r.get('agent')} exit={r.get('exit')} {r.get('seconds')}s {cost}")
+    return out
+
+
+def cmd_why(args):
+    job = load_job(args["id"])
+    jobs = {j["id"]: j for j in all_jobs()}
+    st, kind = job["stage"], job.get("parked_kind")
+    print(f"{job['id']}: etapa {st}, intento {job.get('attempt')}")
+    idle = int(idle_minutes(job))
+    if st in ("merged", "rejected"):
+        print("terminado: nada que hacer")
+        return
+    if st in ("needs-human", "needs-info") or job.get("parked_reason"):
+        since = job.get("parked_at") or "?"
+        print(f"espera: {job.get('parked_reason') or 'a una persona'} (desde {since}; parked_kind={kind})")
+    else:
+        flag = "ATASCADO" if is_stuck(job) else "activo"
+        print(f"{flag}: sin actividad hace {idle} min (umbral {stuck_minutes()} min)")
+    if kind == "lock":
+        for o, a, b in lock_conflicts(job):
+            print(f"  espera al job {o} (etapa {jobs[o]['stage']}): {a} choca con {b}")
+    li = lock_info()
+    if li:
+        print(f"candado de la fábrica: `{li[1]}` desde hace {li[2]} s (pid {li[0]})")
+    sp = _spawn_lines(job)
+    print("últimos spawns:" + ("" if sp else " ninguno"))
+    for line in sp:
+        print(line)
+    logs = sorted((jdir(job) / "logs").glob("*.log"), key=lambda q: q.stat().st_mtime) if (jdir(job) / "logs").is_dir() else []
+    if logs:
+        print(f"log del último agente ({logs[-1].name}), últimas 20 líneas:")
+        for line in logs[-1].read_text(encoding="utf-8", errors="replace").splitlines()[-20:]:
+            print("  | " + line)
+    if st == "needs-info":
+        nxt = f"responde al autor: `job reply {job['id']}`"
+    elif kind in NEXT_ACTION and (st == "needs-human" or job.get("parked_reason")):
+        nxt = NEXT_ACTION[kind].format(id=job["id"])
+        if kind == "error" and st != "needs-human":
+            nxt = f"lee errors.log; el job se reintenta cuando alguien cambie su estado (`job reject {job['id']}` si no avanza)"
+    elif kind == "lock":
+        nxt = "espera al job dueño del lock"
+    elif is_stuck(job):
+        nxt = f"mira el log del último spawn; si el agente no avanza, `job reject {job['id']}`"
+    else:
+        nxt = "ninguna: avanza con `run.py` o `job tick-all`"
+    print(f"siguiente acción: {nxt}")
+
+
 def cmd_status(args):
+    if args.get("stuck"):
+        found = [j for j in all_jobs() if is_stuck(j)]
+        for j in found:
+            print(f"{j['id']}\t{j['stage']}\tsin actividad {int(idle_minutes(j))} min")
+        li = lock_info()
+        if li:
+            print(f"candado de la fábrica: `{li[1]}` desde hace {li[2]} s (pid {li[0]})")
+        if not found:
+            print("ningún job atascado")
+        return
     job = load_job(args["id"])
     print(json.dumps(job, indent=2, ensure_ascii=False))
 
@@ -1788,7 +1966,7 @@ def cmd_route(args):
 
 
 def cmd_gate(args):
-    with factory_lock():
+    with factory_lock(10, "gate"):
         job = load_job(args["id"])
         if job["stage"] != "gate":
             raise Refused(f"gate solo aplica a jobs en la etapa gate (está en {job['stage']})")
@@ -1806,7 +1984,7 @@ def cmd_gate(args):
 
 def cmd_regate(args):
     """needs-human (gate-vacuous) -> gate: vuelve a ejecutar la gate sobre el mismo intento."""
-    with factory_lock():
+    with factory_lock(10, "regate"):
         job = load_job(args["id"])
         if job["stage"] != "needs-human" or job.get("parked_kind") != "gate-vacuous":
             raise Refused(f"regate solo aplica a jobs estacionados por gate vacía (está en {job['stage']}, parked_kind={job.get('parked_kind')})")
@@ -1977,6 +2155,11 @@ def cmd_doctor(args):
         if miss:
             errs.append("state_machine.transitions de needs-human no incluye " + ", ".join(miss) +
                         ": raise-budget, resume y regate no podrán reanudar jobs (ejecuta `software-factory init --write`)")
+        gt = int(c.get("commands", {}).get("gate_timeout_sec", 1800))
+        floor = 2 * int(sf["spawn_timeout_sec"]) + gt
+        if int(sf["run_max_idle_sec"]) <= floor:
+            errs.append(f"safety.run_max_idle_sec ({sf['run_max_idle_sec']}) debe superar 2 × spawn_timeout_sec + gate_timeout_sec ({floor}): "
+                        "si no, los reintentos o una gate larga harían que run.py se rinda")
         b = sf.get("budget") or {}
         oks.append("topes de gasto: " + ", ".join(f"{n} {'sin tope' if b.get(k) is None else '$' + format(b[k], 'g')}"
                                                  for n, k in (("job", "per_job_usd"), ("día", "per_day_usd"), ("semana", "per_week_usd"))))
@@ -2033,6 +2216,8 @@ USAGE = """factory/bin/job <comando>
   tick-all                    avanza todo y devuelve JSON con los subagentes a lanzar
   tick <id>                   lo mismo para un job
   queue | summary | status <id> | locks
+  status --stuck              lista los jobs atascados (etapa activa sin actividad por más de safety.stuck_minutes)
+  why <id>                    por qué está parado un job: etapa, de qué espera, últimos spawns, log y siguiente acción
   create <issue|"título"|--backlog>
   feedback <id> [--file F]    (o stdin)   needs-human -> build, reinicia rondas
   approve <id> [--file F]     aprobación humana -> merging
@@ -2059,8 +2244,8 @@ def parse_args(argv):
     i = 0
     while i < len(rest):
         a = rest[i]
-        if a == "--canary":
-            args["canary"] = True
+        if a in ("--canary", "--stuck"):
+            args[a[2:]] = True
             i += 1
             continue
         if a in ("--file", "--risk", "--surfaces", "--scope", "--check") and i + 1 < len(rest):
@@ -2072,7 +2257,9 @@ def parse_args(argv):
         i += 1
     if cmd == "raise-budget" and len(pos) < 2:
         sys.exit("uso: factory/bin/job raise-budget <id> <usd> [--scope job|day|week]")
-    if cmd in ("tick", "feedback", "approve", "reply", "reject", "status", "gate", "resume", "raise-budget", "regate") and not pos:
+    if cmd == "status" and not pos and not args.get("stuck"):
+        sys.exit("uso: factory/bin/job status <job-id> | status --stuck")
+    if cmd in ("tick", "feedback", "approve", "reply", "reject", "gate", "resume", "raise-budget", "regate", "why") and not pos:
         sys.exit(f"uso: factory/bin/job {cmd} <job-id>")
     if cmd == "create":
         if not pos:
@@ -2093,7 +2280,7 @@ COMMANDS = {"tick-all": cmd_tick_all, "tick": cmd_tick, "create": cmd_create, "f
             "approve": cmd_approve, "reply": cmd_reply, "reject": cmd_reject, "queue": cmd_queue,
             "status": cmd_status, "summary": cmd_summary, "tasks": cmd_tasks, "route": cmd_route,
             "gate": cmd_gate, "locks": cmd_locks, "doctor": cmd_doctor, "raise-budget": cmd_raise_budget, "resume": cmd_resume,
-            "regate": cmd_regate, "canary": cmd_canary}
+            "regate": cmd_regate, "canary": cmd_canary, "why": cmd_why}
 
 
 def main(argv):

@@ -175,6 +175,20 @@ una instalación existente conserva su `config.json` y debe agregarlo a mano). D
   incluidos), la aprobación se descarta y el job vuelve a pedirla; mover la base sin tocar sus archivos no la invalida. Límites: la aprobación
   de un `approver` LLM no queda atada a un diff, y una aprobación anterior sin `diff_id` se acepta tal cual.
 
+- **Jobs atascados.** *Estacionado* es esperar a una persona o a un lock; *atascado* es una etapa activa, sin `parked_reason`, sin actividad
+  (transición, línea de `costs.jsonl`, inicio de la gate o spawn pedido) por más de `safety.stuck_minutes` (60). `factory/bin/job why <id>`
+  imprime etapa, de qué espera y desde cuándo, los últimos tres spawns (exit, segundos, costo o "estimado"), las últimas 20 líneas del log del
+  agente y la siguiente acción según `parked_kind`; `factory/bin/job status --stuck` lista los atascados. Un job que espera el lock de otro
+  queda con `parked_kind="lock"`. Un error inesperado del tick escribe la traza completa en `factory/jobs/<id>/errors.log`; si la etapa no puede
+  pasar a `needs-human` el job queda con `parked_kind="error"` y no se reintenta en cada tick.
+  `tick-all` devuelve `done: true` solo si no hay nada que lanzar y todo job no terminal espera a una persona (antes lo era también un job
+  parado por un `parked_reason` que no necesitaba a nadie, y `run.py` terminaba dejando trabajo pendiente). Si no, `run.py` sigue y se rinde
+  tras `safety.run_max_idle_sec` (7200 s) sin actividad, con código 2 y el motivo en stderr; `doctor` exige que supere
+  `2 × spawn_timeout_sec + commands.gate_timeout_sec`. Los comandos de una persona (`approve`, `feedback`, `reject`, `reply`, `create`,
+  `raise-budget`, `resume`, `gate`, `regate`) esperan el candado de la fábrica 10 s como máximo y fallan con "la fábrica está ocupada ejecutando
+  `tick-all` desde hace N s (pid P)" (pid y hora en `factory/jobs/.lock.info`). Límites: `tick-all` sigue sosteniendo el candado mientras corre
+  la gate; un spawn en vuelo cuenta como actividad solo desde que se pide, no mientras `run.py` espera su salida.
+
 ## Plataformas
 
 | Plataforma | Instalador | Fábrica (`factory/bin/*`) | Verificado en CI |
