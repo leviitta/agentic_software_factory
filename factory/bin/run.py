@@ -156,6 +156,11 @@ def main(argv):
     root = repo()
     cfg = json.loads((root / "factory" / "config.json").read_text(encoding="utf-8"))
     sf = safety.get(cfg)  # None si la config no tiene bloque `safety`: comportamiento de siempre
+    if cfg.get("policy", {}).get("autonomy") == "autonomous":  # solo arranca si doctor valida las precondiciones
+        chk = subprocess.run([sys.executable, str(BIN / "job.py"), "doctor", "--check", "autonomy"],
+                             capture_output=True, text=True, encoding="utf-8", errors="replace")
+        if chk.returncode != 0:
+            sys.exit("policy.autonomy=autonomous no se cumple; run.py no arranca:\n" + (chk.stdout + chk.stderr).strip())
     harness = cfg.get("harness", "claude")
     template = cfg["runner"].get(harness) or cfg["runner"]["claude"]  # "dual" ejecuta con Claude
     last_wait = {}

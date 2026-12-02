@@ -188,6 +188,7 @@
     }
   },
   "policy": {
+    "autonomy": "supervised",
     "surface_risk_floor": {
       "auth": "high",
       "payments": "high",

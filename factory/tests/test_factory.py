@@ -956,5 +956,125 @@ class GateTests(unittest.TestCase):
         self.assertIn("sigue siendo la plantilla", d.stdout + d.stderr)
 
 
+class AutonomyTests(unittest.TestCase):
+    """policy.autonomy y aprobación humana atada al diff_id."""
+
+    def setUp(self):
+        self._tmp = tempfile.TemporaryDirectory()
+        self.tmp = self._tmp.name
+
+    def tearDown(self):
+        self._tmp.cleanup()
+
+    def factory(self, autonomy, **kw):
+        pol = {"autonomy": autonomy, "surface_risk_floor": {"auth": "high"},
+               "human_approval": {"risks": ["high"], "surfaces": ["auth"]}}
+        return Factory(self.tmp, cfg_over={"policy": pol}, **kw)
+
+    def spec_for(self, path):
+        def spec(fx, sp, out):
+            (out.parent / "spec.md").write_text("# spec\n")
+            out.write_text(json.dumps({"tasks": [{"id": "T1", "title": "x", "owner_profile": "backend-implementer",
+                                                  "depends_on": [], "allowed_paths": [path]}]}))
+            return True
+        return spec
+
+    def test_supervised_asks_for_high_risk_without_surfaces(self):
+        f = self.factory("supervised", backlog=["Riesgo alto"])
+        f.drive({"intake": "ACCEPT\nRisk: high\nSurfaces: backend\n"})
+        j = f.load(f.jobs()[0])
+        self.assertEqual((j["stage"], j["parked_kind"]), ("needs-human", "approval"))
+
+    def test_autonomous_merges_high_risk_without_auth_or_payments(self):
+        f = self.factory("autonomous", backlog=["Riesgo alto"])
+        f.drive({"intake": "ACCEPT\nRisk: high\nSurfaces: backend\n"})
+        self.assertEqual(f.load(f.jobs()[0])["stage"], "merged")
+
+    def test_autonomous_still_asks_for_auth(self):
+        f = self.factory("autonomous", backlog=["Login"])
+        f.drive({"intake": "ACCEPT\nRisk: low\nSurfaces: auth\n", "spec-writer": self.spec_for("src/auth/sso.py")})
+        j = f.load(f.jobs()[0])
+        self.assertEqual((j["stage"], j["parked_kind"]), ("needs-human", "approval"))
+
+    def parked_on_auth(self):
+        """Job con auth estacionado pidiendo aprobación; sso.py ya existía con 20 líneas y el job cambia la última."""
+        f = self.factory("supervised", backlog=["Login"])
+        sso = f.repo / "src" / "auth" / "sso.py"
+        sso.parent.mkdir(parents=True)
+        sso.write_text("".join(f"linea {i}\n" for i in range(20)))
+        sh(["git", "add", "-A"], f.repo, env=f.env)
+        sh(["git", "commit", "-q", "-m", "sso"], f.repo, env=f.env)
+
+        def impl(fx, sp, out):
+            p = Path(sp["cwd"]) / "src" / "auth" / "sso.py"
+            lines = p.read_text().splitlines()
+            lines[-1] = "cambio del job"
+            p.write_text("\n".join(lines) + "\n")
+            sh(["git", "add", "-A"], sp["cwd"], env=fx.env)
+            sh(["git", "commit", "-q", "-m", "T1"], sp["cwd"], env=fx.env)
+            out.write_text("STATUS: READY\n")
+            return True
+        f.drive({"intake": "ACCEPT\nRisk: low\nSurfaces: auth\n", "spec-writer": self.spec_for("src/auth/sso.py"),
+                 "backend-implementer": impl})
+        jid = f.jobs()[0]
+        self.assertEqual(f.load(jid)["parked_kind"], "approval")
+        return f, jid
+
+    def move_base(self, f, rel, text):
+        p = f.repo / rel
+        p.write_text(text + p.read_text())
+        sh(["git", "add", "-A"], f.repo, env=f.env)
+        sh(["git", "commit", "-q", "-m", "main se mueve"], f.repo, env=f.env)
+
+    def test_approval_survives_base_moving_without_touching_job_files(self):
+        f, jid = self.parked_on_auth()
+        self.move_base(f, "src/api/app.py", "y = 2\n")
+        f.job("approve", jid, input="ok\n")
+        appr = f.load(jid)["human_approval"]
+        self.assertEqual(len(appr["diff_id"]), 64)
+        f.drive()
+        self.assertEqual(f.load(jid)["stage"], "merged")
+
+    def test_approval_is_asked_again_if_base_touches_job_files(self):
+        f, jid = self.parked_on_auth()
+        f.job("approve", jid, input="ok\n")
+        first = f.load(jid)["human_approval"]["diff_id"]
+        self.move_base(f, "src/auth/sso.py", "linea nueva en main\n")
+        f.drive()
+        j = f.load(jid)
+        self.assertEqual((j["stage"], j["parked_kind"]), ("needs-human", "approval"))
+        self.assertIsNone(j["human_approval"])
+        self.assertIn("el diff cambió", j["parked_reason"])
+        f.job("approve", jid, input="reviso el diff nuevo\n")
+        self.assertNotEqual(f.load(jid)["human_approval"]["diff_id"], first)
+        f.drive()
+        self.assertEqual(f.load(jid)["stage"], "merged")
+
+    def test_approval_without_diff_id_is_still_accepted(self):
+        f, jid = self.parked_on_auth()
+        f.job("approve", jid, input="ok\n")
+        path = f.repo / "factory" / "jobs" / jid / "job.json"
+        j = json.loads(path.read_text(encoding="utf-8"))
+        j["human_approval"].pop("diff_id")
+        path.write_text(json.dumps(j), encoding="utf-8")
+        f.drive()
+        self.assertEqual(f.load(jid)["stage"], "merged")
+
+    def test_doctor_check_autonomy_and_run_refuse_autonomous_without_preconditions(self):
+        f = self.factory("autonomous")  # sin bloque safety, sin src/auth ni src/payments, checks sin fstep
+        d = f.job("doctor", "--check", "autonomy", check=False)
+        self.assertEqual(d.returncode, 1)
+        for frag in ("bloque `safety`", "'auth'", "'payments'", "fstep"):
+            self.assertIn(frag, d.stdout)
+        r = sh([sys.executable, str(f.repo / "factory" / "bin" / "run.py"), "--once"], f.repo, check=False, env=f.env)
+        self.assertNotEqual(r.returncode, 0)
+        self.assertIn("run.py no arranca", r.stdout + r.stderr)
+        self.assertFalse(f.jobs(), "no debe haber tocado ningún job")
+
+    def test_doctor_check_autonomy_is_ok_when_supervised(self):
+        f = self.factory("supervised")
+        self.assertEqual(f.job("doctor", "--check", "autonomy", check=False).returncode, 0)
+
+
 if __name__ == "__main__":
     unittest.main(verbosity=2)

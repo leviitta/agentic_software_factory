@@ -164,6 +164,17 @@ una instalación existente conserva su `config.json` y debe agregarlo a mano). D
   `checks.sh` y de `commands` en `factory/canary.json`. Límites: el canario demuestra que el runner detecta código que no compila, no que los tests
   detecten regresiones; un repo sin pasos `test` o sin archivos fuente no puede aprobarlo; `fstep test echo "5 passed"` engaña al conteo.
 
+- **Autonomía y aprobación atada al diff.** `policy.autonomy` vale `supervised` (por defecto; también si falta la clave) o `autonomous`.
+  En `supervised` se aplica toda `policy.human_approval`: riesgo alto **o** superficies `auth`/`payments`. En `autonomous` solo cuentan sus
+  superficies: un job de riesgo alto que no toca `auth` ni `payments` se fusiona sin persona. En ambos modos el job sigue estacionándose por
+  presupuesto, gate vacía, conflicto o `ESCALATE` del approver. `autonomous` solo arranca si `factory/bin/job doctor --check autonomy` devuelve 0
+  (`run.py` lo ejecuta al iniciar y se niega si falla): bloque `safety`, harness `claude` o `dual`, superficies `auth` y `payments` con rutas que
+  existan en el repo, y `checks.sh` con `fstep` y sin la plantilla. La detección de auth/payments depende de las rutas de `surfaces`: un
+  directorio como `src/users/` no se reconoce solo; decláralo tú. Al aprobar, `approve` guarda el `diff_id` (SHA-256 de modo, ruta y blob id de
+  los archivos que cambia el job): si al integrar la base ese diff cambia (la base tocó un archivo del job, o cambió cualquier byte, espacios
+  incluidos), la aprobación se descarta y el job vuelve a pedirla; mover la base sin tocar sus archivos no la invalida. Límites: la aprobación
+  de un `approver` LLM no queda atada a un diff, y una aprobación anterior sin `diff_id` se acepta tal cual.
+
 ## Plataformas
 
 | Plataforma | Instalador | Fábrica (`factory/bin/*`) | Verificado en CI |
