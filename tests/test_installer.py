@@ -38,6 +38,8 @@ def snapshot(root):
 
 
 def run(*args):
+    if args[0] == "install" and "--no-deps" not in args:
+        args += ("--no-deps",)  # los tests nunca instalan nada en la máquina
     with contextlib.redirect_stdout(io.StringIO()) as out, contextlib.redirect_stderr(io.StringIO()):
         cli.main(list(args))
     return out.getvalue()
@@ -72,6 +74,36 @@ class InstallerTests(unittest.TestCase):
         (self.root / "factory/bin/__pycache__/job.pyc").write_bytes(b"x")
         run("uninstall", str(self.root))
         self.assertEqual(snapshot(self.root), before)
+
+    def test_installs_every_skill_agents_declare(self):
+        run("install", str(self.root), "--harness", "claude")
+        for sk in ("software-factory", "graphify", "karpathy-guidelines", "ponytail", "caveman"):
+            self.assertTrue((self.root / f".agents/skills/{sk}/SKILL.md").is_file(), sk)
+            self.assertTrue((self.root / f".claude/skills/{sk}/SKILL.md").is_file(), sk)  # symlink o copia
+
+    def test_ensure_deps_installs_graphify_and_egm_once(self):
+        calls = []
+
+        def fake(cmd):
+            calls.append(cmd)
+            return "" if cmd[:3] == ["claude", "plugin", "list"] else "ok"
+        which = lambda n: None if n in ("graphify", "headroom") else "/bin/" + n  # noqa: E731
+        with mock.patch.object(cli, "_sh", fake), mock.patch.object(cli.shutil, "which", which), \
+                contextlib.redirect_stdout(io.StringIO()):
+            self.assertEqual(cli.ensure_deps(["claude"], False), ["graphify (CLI)", "headroom (CLI + MCP)", "plugin egm"])
+            self.assertEqual(cli.ensure_deps(["claude"], True), [])  # dry-run: no ejecuta
+        self.assertIn(["uv", "tool", "install", "graphifyy"], calls)
+        self.assertIn(["claude", "plugin", "install", "egm@egm"], calls)
+        self.assertIn(["headroom", "mcp", "install"], calls)
+        with mock.patch.object(cli, "_sh", lambda c: "egm@egm" if c[:3] == ["claude", "plugin", "list"] else 1 / 0), \
+                mock.patch.object(cli.shutil, "which", lambda n: "/bin/" + n), contextlib.redirect_stdout(io.StringIO()):
+            self.assertEqual(cli.ensure_deps(["claude"], False), [])  # ya instalado: no ejecuta nada
+
+    def test_ensure_deps_failure_does_not_raise(self):
+        with mock.patch.object(cli, "_sh", side_effect=RuntimeError("sin red")), \
+                mock.patch.object(cli.shutil, "which", lambda n: None if n in ("graphify", "headroom") else "/bin/" + n), \
+                contextlib.redirect_stdout(io.StringIO()):
+            self.assertEqual(cli.ensure_deps(["claude"], False), [])
 
     def test_crlf_and_lf_files_keep_their_bytes(self):
         crlf = "# mio\r\nnode_modules/\r\nsin-salto"  # CRLF y sin salto final

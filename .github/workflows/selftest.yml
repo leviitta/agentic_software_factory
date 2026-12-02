@@ -42,7 +42,7 @@ jobs:
         run: |
           mkdir "$RUNNER_TEMP/target" && cd "$RUNNER_TEMP/target"
           git init -q && git commit -q --allow-empty -m init
-          uvx --from "$GITHUB_WORKSPACE" software-factory install
+          uvx --from "$GITHUB_WORKSPACE" software-factory install --no-deps
           factory/bin/selftest
           uvx --from "$GITHUB_WORKSPACE" software-factory uninstall
           test -z "$(git status --porcelain)"
