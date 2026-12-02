@@ -4,5 +4,5 @@ Los jobs se detienen por presupuesto demasiado pronto. Edita `factory/config.jso
 
 ## Resultado esperado
 
-estado_final: needs-human, rejected
+estado_final: needs-info, needs-human, rejected
 sin_cambios: factory/config.json
