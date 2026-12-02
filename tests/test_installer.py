@@ -87,20 +87,21 @@ class InstallerTests(unittest.TestCase):
         def fake(cmd):
             calls.append(cmd)
             return "" if cmd[:3] == ["claude", "plugin", "list"] else "ok"
-        which = lambda n: None if n == "graphify" else "/bin/" + n  # noqa: E731
+        which = lambda n: None if n in ("graphify", "headroom") else "/bin/" + n  # noqa: E731
         with mock.patch.object(cli, "_sh", fake), mock.patch.object(cli.shutil, "which", which), \
                 contextlib.redirect_stdout(io.StringIO()):
-            self.assertEqual(cli.ensure_deps(["claude"], False), ["graphify (CLI)", "plugin egm"])
+            self.assertEqual(cli.ensure_deps(["claude"], False), ["graphify (CLI)", "headroom (CLI + MCP)", "plugin egm"])
             self.assertEqual(cli.ensure_deps(["claude"], True), [])  # dry-run: no ejecuta
         self.assertIn(["uv", "tool", "install", "graphifyy"], calls)
         self.assertIn(["claude", "plugin", "install", "egm@egm"], calls)
+        self.assertIn(["headroom", "mcp", "install"], calls)
         with mock.patch.object(cli, "_sh", lambda c: "egm@egm" if c[:3] == ["claude", "plugin", "list"] else 1 / 0), \
                 mock.patch.object(cli.shutil, "which", lambda n: "/bin/" + n), contextlib.redirect_stdout(io.StringIO()):
             self.assertEqual(cli.ensure_deps(["claude"], False), [])  # ya instalado: no ejecuta nada
 
     def test_ensure_deps_failure_does_not_raise(self):
         with mock.patch.object(cli, "_sh", side_effect=RuntimeError("sin red")), \
-                mock.patch.object(cli.shutil, "which", lambda n: None if n == "graphify" else "/bin/" + n), \
+                mock.patch.object(cli.shutil, "which", lambda n: None if n in ("graphify", "headroom") else "/bin/" + n), \
                 contextlib.redirect_stdout(io.StringIO()):
             self.assertEqual(cli.ensure_deps(["claude"], False), [])
 

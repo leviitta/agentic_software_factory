@@ -74,7 +74,7 @@ y líneas en `.gitignore`.
 
 ### Dependencias de usuario
 
-Tras copiar la fábrica, `install` (salvo `--no-deps`) instala fuera del repo, solo si faltan y sin abortar si fallan (avisa y sigue): el CLI `graphify` (`uv tool install graphifyy`, o `pipx`) y, con harness `claude`, el plugin `egm` (`claude plugin marketplace add google/elephant-goldfish-model` + `claude plugin install egm@egm`; lo usan `spec-writer` y `reviewer-code`). `uninstall` **no** las quita: son del usuario, no del repo. **Headroom no se instala**: `integrations.headroom.enabled` es `true` y `doctor` marca ERROR si la sesión no corre con `ANTHROPIC_BASE_URL=http://127.0.0.1:8787` (`headroom proxy`); desactívalo en `factory/config.json` si no lo usas.
+Tras copiar la fábrica, `install` (salvo `--no-deps`) instala fuera del repo, solo si faltan y sin abortar si fallan (avisa y sigue): el CLI `graphify` (`uv tool install graphifyy`, o `pipx`) y, con harness `claude`, el plugin `egm` (`claude plugin marketplace add google/elephant-goldfish-model` + `claude plugin install egm@egm`; lo usan `spec-writer` y `reviewer-code`). `uninstall` **no** las quita: son del usuario, no del repo. También instala el CLI `headroom` (`uv tool install headroom-ai`) y registra su MCP (`headroom mcp install`, que usan los agentes vía `headroom_retrieve`). **El proxy no se arranca solo**: `doctor` marca ERROR si la sesión no corre con `ANTHROPIC_BASE_URL=http://127.0.0.1:8787` (`headroom proxy` en otra terminal, luego `ANTHROPIC_BASE_URL=http://127.0.0.1:8787 claude`); desactiva `integrations.headroom` en `factory/config.json` si no lo usas.
 
 ### Instalación reversible y desinstalación
 

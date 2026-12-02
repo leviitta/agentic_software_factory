@@ -115,11 +115,14 @@ def _sh(cmd):
 
 
 def ensure_deps(chosen, dry):
-    """Dependencias de usuario (fuera del repo, no las deshace uninstall): CLI graphify y plugin egm. Best-effort: avisa, no falla."""
+    """Dependencias de usuario (fuera del repo, no las deshace uninstall): CLI graphify, CLI headroom y plugin egm. Best-effort: avisa, no falla."""
     steps = []
     if not shutil.which("graphify"):  # doctor exige el comando con integrations.graphify.enabled
         tool = ["uv", "tool", "install", "graphifyy"] if shutil.which("uv") else ["pipx", "install", "graphifyy"]
         steps.append(("graphify (CLI)", [tool], "graphify"))
+    if not shutil.which("headroom"):  # proxy + MCP headroom_retrieve que usan los agentes; el proxy lo arrancas tú
+        tool = ["uv", "tool", "install", "headroom-ai"] if shutil.which("uv") else ["pipx", "install", "headroom-ai"]
+        steps.append(("headroom (CLI + MCP)", [tool, ["headroom", "mcp", "install"]], "headroom"))
     if "claude" in chosen and shutil.which("claude"):  # egm es un plugin de Claude Code, no una skill suelta
         try:
             have = "egm@egm" in _sh(["claude", "plugin", "list"])
@@ -141,6 +144,8 @@ def ensure_deps(chosen, dry):
             if binary and not shutil.which(binary):
                 print(f"  ! {name} instalado, pero '{binary}' no está en el PATH (¿~/.local/bin?): añádelo a PATH")
             done.append(name)
+            if binary == "headroom":
+                print("  ! headroom: arranca el proxy (`headroom proxy`) y lanza claude con ANTHROPIC_BASE_URL=http://127.0.0.1:8787; sin eso `doctor` marca ERROR")
         except Exception as e:  # sin red, sin permisos, tool ausente…
             print(f"  ! {name}: falló ({e}). Instálalo a mano; la fábrica sigue instalada.")
     return done
