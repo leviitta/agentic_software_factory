@@ -107,6 +107,45 @@ def git_root(dest):
         sys.exit("ERROR: DESTINO debe ser un repo git")
 
 
+def _sh(cmd):
+    r = subprocess.run(cmd, capture_output=True, text=True, timeout=300)
+    if r.returncode:
+        raise RuntimeError((r.stderr or r.stdout).strip().splitlines()[-1] if (r.stderr or r.stdout).strip() else f"exit {r.returncode}")
+    return r.stdout
+
+
+def ensure_deps(chosen, dry):
+    """Dependencias de usuario (fuera del repo, no las deshace uninstall): CLI graphify y plugin egm. Best-effort: avisa, no falla."""
+    steps = []
+    if not shutil.which("graphify"):  # doctor exige el comando con integrations.graphify.enabled
+        tool = ["uv", "tool", "install", "graphifyy"] if shutil.which("uv") else ["pipx", "install", "graphifyy"]
+        steps.append(("graphify (CLI)", [tool], "graphify"))
+    if "claude" in chosen and shutil.which("claude"):  # egm es un plugin de Claude Code, no una skill suelta
+        try:
+            have = "egm@egm" in _sh(["claude", "plugin", "list"])
+        except Exception:
+            have = False
+        if not have:
+            steps.append(("plugin egm", [["claude", "plugin", "marketplace", "add", "google/elephant-goldfish-model"],
+                                         ["claude", "plugin", "install", "egm@egm"]], None))
+    elif "claude" in chosen:
+        print("  ! claude no está en el PATH: instala el plugin a mano: /plugin marketplace add google/elephant-goldfish-model && /plugin install egm@egm")
+    done = []
+    for name, cmds, binary in steps:
+        print(f"  {'(dry-run) ' if dry else ''}+ {name}: {' && '.join(' '.join(c) for c in cmds)}")
+        if dry:
+            continue
+        try:
+            for c in cmds:
+                _sh(c)
+            if binary and not shutil.which(binary):
+                print(f"  ! {name} instalado, pero '{binary}' no está en el PATH (¿~/.local/bin?): añádelo a PATH")
+            done.append(name)
+        except Exception as e:  # sin red, sin permisos, tool ausente…
+            print(f"  ! {name}: falló ({e}). Instálalo a mano; la fábrica sigue instalada.")
+    return done
+
+
 def install(root, chosen, dry):
     tx = Txn(root, datetime.now().strftime("%Y%m%d-%H%M%S"))
     mf = root / MANIFEST
@@ -179,7 +218,9 @@ def _install(root, chosen, dry, tx):
         copy(f, f"factory/{f.relative_to(fac).as_posix()}")
     # .graphifyignore y .gitignore suelen ser del usuario: solo se añaden las líneas que falten
     added["graphifyignore"] = ensure_lines(".graphifyignore", (fac / "graphifyignore").read_text(encoding="utf-8").splitlines())
-    tree(SRC / "skills" / "software-factory", ".agents/skills/software-factory")
+    skills = sorted(d.name for d in (SRC / "skills").iterdir() if d.is_dir())  # software-factory + las que usan los agentes
+    for sk in skills:
+        tree(SRC / "skills" / sk, f".agents/skills/{sk}")
     for h in chosen:
         tree(SRC / "agents" / h, HARNESSES[h])
     print("==> .gitignore")
@@ -196,19 +237,20 @@ def _install(root, chosen, dry, tx):
         print(f"==> factory/config.json: harness = {cfg['harness']}")
     if "claude" in chosen:
         print("==> Claude Code: symlink de la skill + hook guard (merge en .claude/settings.json)")
-        rel = ".claude/skills/software-factory"
-        link = root / rel
-        try:
-            if not (link.exists() or link.is_symlink()):
-                tx.touch(rel)
-                link.symlink_to("../../.agents/skills/software-factory")
-            elif not link.is_symlink():
-                raise OSError  # copia de una instalación anterior: refrescar
-        except OSError:  # Windows sin privilegio de symlink: copia
-            if not any(r == rel for r, _ in tx.log):
-                tx.touch(rel)
-            shutil.copytree(root / ".agents/skills/software-factory", link, dirs_exist_ok=True)
-            print("  (sin permiso para symlinks: .claude/skills/software-factory es una copia; se refresca al reinstalar)")
+        for sk in skills:
+            rel = f".claude/skills/{sk}"
+            link = root / rel
+            try:
+                if not (link.exists() or link.is_symlink()):
+                    tx.touch(rel)
+                    link.symlink_to(f"../../.agents/skills/{sk}")
+                elif not link.is_symlink():
+                    raise OSError  # copia de una instalación anterior: refrescar
+            except OSError:  # Windows sin privilegio de symlink: copia
+                if not any(r == rel for r, _ in tx.log):
+                    tx.touch(rel)
+                shutil.copytree(root / f".agents/skills/{sk}", link, dirs_exist_ok=True)
+                print(f"  (sin permiso para symlinks: {rel} es una copia; se refresca al reinstalar)")
         frag = json.loads((root / "factory/hooks/claude-settings.fragment.json").read_text(encoding="utf-8"))
         p = root / ".claude/settings.json"
         cur = json.loads(p.read_text(encoding="utf-8")) if p.is_file() and p.read_text(encoding="utf-8").strip() else {}
@@ -428,6 +470,7 @@ def main(argv=None):
                      help="coma-separado entre claude,opencode,codex,antigravity,pi; 'dual'=claude,opencode; 'all'=todos")
     ins.add_argument("--dry-run", action="store_true")
     ins.add_argument("--json", action="store_true", help="resumen en JSON por stdout (el log va a stderr); para agentes")
+    ins.add_argument("--no-deps", action="store_true", help="no instala el CLI graphify ni el plugin egm (CI, entornos sin red)")
     ini = sub.add_parser("init", help="detecta el stack del repo y configura factory/config.json y checks.sh")
     ini.add_argument("dest", nargs="?", default=".")
     ini.add_argument("--write", action="store_true", help="aplica los cambios (sin esto solo muestra la propuesta)")
@@ -462,7 +505,12 @@ def _run(a):
     chosen = {"dual": "claude,opencode", "all": ",".join(HARNESSES)}.get(a.harness, a.harness).split(",")
     if not chosen or any(h not in HARNESSES for h in chosen):
         sys.exit(f"ERROR: --harness inválido '{a.harness}'. Usa: {', '.join(HARNESSES)}, dual, all")
-    return install(root, [h for h in HARNESSES if h in chosen], a.dry_run)  # orden estable
+    chosen = [h for h in HARNESSES if h in chosen]  # orden estable
+    res = install(root, chosen, a.dry_run)
+    if not a.no_deps:
+        print("==> Dependencias de usuario (fuera del repo)")
+        res["deps_installed"] = ensure_deps(chosen, a.dry_run)
+    return res
 
 
 if __name__ == "__main__":

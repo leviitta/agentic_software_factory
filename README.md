@@ -31,6 +31,7 @@ Si eres un agente (Claude Code, Codex, OpenCode, Antigravity, Pi…) y el usuari
 | Ruta | Qué es |
 |---|---|
 | `skills/software-factory/` | La skill (`SKILL.md`, `scripts/preflight.sh`, `references/`) que orquesta la fábrica |
+| `skills/{graphify,karpathy-guidelines,ponytail,caveman}/` | Skills de terceros que cargan los subagentes (copia local, con su licencia); `install` las pone en `.agents/skills/` y las enlaza en `.claude/skills/` |
 | `factory/` | Runtime: `bin/job.py` (máquina de estados), `bin/guard.py` (hook de alcance), `bin/run.py`, `config.json`, `checks.sh`, tests |
 | `agents/claude/`, `agents/opencode/` | 12 subagentes: intake, spec-writer, 5 implementadores, 4 revisores, approver |
 | `install.sh` | Copia todo al repo destino (con backup y `--dry-run`) |
@@ -70,6 +71,10 @@ Los perfiles de Codex/Antigravity/Pi se derivan de `agents/claude/` con `python3
 Instala en tu repo: `factory/`, `.agents/skills/software-factory/` (+ symlink en `.claude/skills/`),
 los agentes del harness elegido, el hook guard en `.claude/settings.json` (merge, sin pisar lo tuyo)
 y líneas en `.gitignore`.
+
+### Dependencias de usuario
+
+Tras copiar la fábrica, `install` (salvo `--no-deps`) instala fuera del repo, solo si faltan y sin abortar si fallan (avisa y sigue): el CLI `graphify` (`uv tool install graphifyy`, o `pipx`) y, con harness `claude`, el plugin `egm` (`claude plugin marketplace add google/elephant-goldfish-model` + `claude plugin install egm@egm`; lo usan `spec-writer` y `reviewer-code`). `uninstall` **no** las quita: son del usuario, no del repo. **Headroom no se instala**: `integrations.headroom.enabled` es `true` y `doctor` marca ERROR si la sesión no corre con `ANTHROPIC_BASE_URL=http://127.0.0.1:8787` (`headroom proxy`); desactívalo en `factory/config.json` si no lo usas.
 
 ### Instalación reversible y desinstalación
 
