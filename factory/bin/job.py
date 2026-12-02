@@ -419,11 +419,62 @@ def human_required(job):
     return job.get("risk") in pol.get("risks", []) or by_surface
 
 
+def base_ref():
+    """Referencia contra la que se compara el job: en modo local la rama base; en GitHub origin/<base>."""
+    return resolve_base_ref(fetch=False) if is_github() else CFG.get("base_branch", "main")
+
+
+def base_worktree(base):
+    """Ruta del worktree donde la rama base está activa (incluido el checkout principal), o None."""
+    path = None
+    for line in git("worktree", "list", "--porcelain", cwd=REPO).splitlines():
+        if line.startswith("worktree "):
+            path = line[len("worktree "):]
+        elif line.strip() == f"branch refs/heads/{base}":
+            return path
+    return None
+
+
+def write_review_md(job):
+    """factory/jobs/<id>/review.md: lo que una persona necesita para revisar la rama del job en modo local."""
+    jd = jdir(job)
+    spec = jd / "spec.md"
+    spec_lines = spec.read_text(encoding="utf-8", errors="replace").splitlines()[:40] if spec.is_file() else []
+    base = base_ref()
+    stat = run(["git", "diff", "--stat", f"{base}...{job['branch']}"], cwd=REPO, check=False).stdout.strip()
+    measured = estimated = 0.0
+    cp = jd / "costs.jsonl"
+    if cp.is_file():
+        for line in cp.read_text(encoding="utf-8", errors="replace").splitlines():
+            try:
+                e = json.loads(line)
+            except ValueError:
+                continue
+            if isinstance(e, dict) and _num(e.get("usd")):
+                if e.get("estimated"):
+                    estimated += e["usd"]
+                else:
+                    measured += e["usd"]
+    g = job.get("gate") or {}
+    gate = {k: g.get(k) for k in ("verdict", "attempt", "sha", "steps", "counts", "unknown_counts", "canary", "holdout") if k in g}
+    needs = human_required(job)
+    out = [f"# Revisión de {job['id']}: {job.get('feature', '')}", "",
+           f"- Rama: `{job['branch']}` · base: `{base}` · riesgo: {job.get('risk')} · superficies: {', '.join(job.get('surfaces', [])) or '-'}",
+           f"- Aprobación humana {'**requerida** por la política' if needs else 'no requerida por la política'}",
+           f"- diff_id: `{diff_id(job)}`",
+           f"- Costo del job: ${measured:.3f} medido + ~${estimated:.2f} estimado", "",
+           f"Revisa con `git diff {base}...{job['branch']}` y aprueba con `factory/bin/job approve {job['id']}`.", "",
+           "## Spec (primeras 40 líneas)", "", *spec_lines, "",
+           "## Cambios", "", "```", stat or "(sin cambios)", "```", "",
+           "## Gate", "", "```json", json.dumps(gate, indent=2, ensure_ascii=False), "```", ""]
+    (jd / "review.md").write_text("\n".join(out), encoding="utf-8")
+
+
 def diff_id(job, ref=None):
     """SHA-256 de las líneas modo<TAB>ruta<TAB>blob_id de lo que cambia el job respecto de su merge-base.
     Usa el blob id: cambia con cualquier cambio de contenido (incluidos espacios) y no con mover la base."""
     wt = job["worktree"]
-    ref = ref or resolve_base_ref(fetch=False)
+    ref = ref or base_ref()
     mb = git("merge-base", "HEAD", ref, cwd=wt)
     raw = run(["git", "diff", "--raw", "--no-renames", "-z", mb, "HEAD"], cwd=wt).stdout
     tok = raw.split("\0")
@@ -1212,6 +1263,8 @@ def prev_feedback_lines(job):
 # Aparcar, cerrar y limpiar
 # ----------------------------------------------------------------------------
 def park_human(job, reason, kind="blocked"):
+    if job["stage"] == "merging":
+        job["merge_retries"] = 0
     job["parked_from"] = job["stage"]  # raise-budget y resume devuelven el job a esta etapa
     job["parked_reason"] = reason
     job["parked_kind"] = kind
@@ -1440,6 +1493,8 @@ def step(job, log):
         if changes:
             fail_round(job, f"CHANGES de {', '.join(changes)}", log)
             return None
+        if not is_github():
+            write_review_md(job)
         log.append(transition(job, "approve", "todos los revisores PASS"))
         return None
 
@@ -1525,6 +1580,15 @@ def push_and_pr(job, draft=True):
     save_job(job)
 
 
+def merge_retry(job, why):
+    """La base se movió entre leerla y publicarla: reintenta en el siguiente paso; a la tercera, a una persona."""
+    job["merge_retries"] = job.get("merge_retries", 0) + 1
+    if job["merge_retries"] >= 3:
+        raise NeedsHuman(f"la rama base se movió {job['merge_retries']} veces mientras se integraba el job ({why.strip()[:200]}); "
+                         "revisa la base y usa /factory feedback", "conflict")
+    return None
+
+
 def do_merge(job, log):
     ok, why = integrity_ok(job)
     if not ok:
@@ -1532,12 +1596,18 @@ def do_merge(job, log):
     if issue_body_changed(job):
         raise NeedsHuman("el cuerpo del issue cambió después del snapshot; no se mergea sin revisión humana", "security")
     wt = job["worktree"]
-    ref = resolve_base_ref()
+    local = not is_github()
+    base = CFG.get("base_branch", "main")
+    if local:
+        base_sha = git("rev-parse", f"refs/heads/{base}", cwd=REPO)  # se lee antes de integrar nada
+        ref, label = base_sha, base
+    else:
+        ref = label = resolve_base_ref()
     before = git("rev-parse", "HEAD", cwd=wt)
     r = run(["git", *git_identity_args(wt), "merge", "--no-edit", "-q", ref], cwd=wt, check=False)
     if r.returncode != 0:
         run(["git", "merge", "--abort"], cwd=wt, check=False)
-        raise NeedsHuman(f"conflicto al integrar {ref} en {job['branch']}: resuélvelo a mano o usa /factory feedback", "conflict")
+        raise NeedsHuman(f"conflicto al integrar {label} en {job['branch']}: resuélvelo a mano o usa /factory feedback", "conflict")
     after = git("rev-parse", "HEAD", cwd=wt)
     adir = attempt_dir(job)
     if after != before:
@@ -1545,7 +1615,7 @@ def do_merge(job, log):
         chk = run_checks(job, adir / "merge-checks.log", timeout)
         okc, whyc = chk.ok, chk.reason
         (adir / "merge-checks.md").write_text(
-            f"GATE: {'VACUOUS' if chk.vacuous else 'PASS' if okc else 'FAIL'}\n\n- Base integrada: {ref} ({before[:8]} -> {after[:8]})\n" + (f"- MOTIVO: {whyc}\n" if whyc else ""),
+            f"GATE: {'VACUOUS' if chk.vacuous else 'PASS' if okc else 'FAIL'}\n\n- Base integrada: {label} ({before[:8]} -> {after[:8]})\n" + (f"- MOTIVO: {whyc}\n" if whyc else ""),
             encoding="utf-8")
         if chk.vacuous:  # tras integrar la base la gate resultó vacía: a una persona, no a fail_round
             raise NeedsHuman(f"gate vacía tras integrar la base: {whyc}\nArregla factory/checks.sh (o ejecuta `factory/bin/job canary`) "
@@ -1565,18 +1635,22 @@ def do_merge(job, log):
         gh("pr", "merge", str(job["pr"]), "--merge", "--match-head-commit", after)
         run(["git", "push", "-q", CFG.get("remote", "origin"), "--delete", job["branch"]], cwd=REPO, check=False)
     else:
-        base = CFG.get("base_branch", "main")
-        cur = git("rev-parse", "--abbrev-ref", "HEAD", cwd=REPO)
-        if cur != base:
-            raise NeedsHuman(f"el checkout principal está en '{cur}', no en '{base}'", "conflict")
-        dirty = git("status", "--porcelain", "--", ".", ":!factory/backlog.md", cwd=REPO)
-        if dirty:
-            raise NeedsHuman("el checkout principal tiene cambios sin commit (fuera de factory/backlog.md):\n" + dirty[:400], "conflict")
-        r = run(["git", *git_identity_args(REPO), "merge", "--no-ff", "-q", job["branch"], "-m", f"Merge {job['branch']}: {job['feature']}"], cwd=REPO, check=False)
+        # fast-forward: la base avanza solo si after desciende de lo que leímos; nunca hay un merge nuevo en la base
+        if run(["git", "merge-base", "--is-ancestor", base_sha, after], cwd=REPO, check=False).returncode != 0:
+            return merge_retry(job, "la base avanzó durante la integración")
+        active = base_worktree(base)
+        if active:
+            dirty = git("status", "--porcelain", "--", ".", ":!factory/backlog.md", cwd=active)
+            if dirty:
+                raise NeedsHuman("la rama base está activa con cambios sin guardar (fuera de factory/backlog.md); guárdalos o descártalos y "
+                                 f"vuelve a aprobar:\n{dirty[:400]}", "conflict")
+            r = run(["git", *git_identity_args(active), "merge", "--ff-only", "-q", after], cwd=active, check=False)
+        else:
+            r = run(["git", "update-ref", f"refs/heads/{base}", after, base_sha], cwd=REPO, check=False)
         if r.returncode != 0:
-            run(["git", "merge", "--abort"], cwd=REPO, check=False)
-            raise NeedsHuman(f"git merge en el checkout principal falló: {r.stderr.strip()[:300]}", "conflict")
-    (jdir(job) / "merge.md").write_text(f"MERGED\n\n- HEAD: {after}\n- Base: {ref}\n- At: {now()}\n", encoding="utf-8")
+            return merge_retry(job, r.stderr or r.stdout)
+    job["merge_retries"] = 0
+    (jdir(job) / "merge.md").write_text(f"MERGED\n\n- HEAD: {after}\n- Base: {label}\n- At: {now()}\n", encoding="utf-8")
     log.append(close_job(job, "merged", f"{after[:8]} en {job['base']}"))
     return {"done": True}
 
