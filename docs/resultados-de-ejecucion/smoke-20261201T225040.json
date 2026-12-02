@@ -1,0 +1,127 @@
+{
+  "at": "2026-12-02T01:50:40+00:00",
+  "comando": [
+    "claude",
+    "-p",
+    "--agent",
+    "probe",
+    "--model",
+    "claude-haiku-5-5",
+    "--output-format",
+    "json",
+    "--permission-mode",
+    "acceptEdits",
+    "--allowedTools",
+    "Bash,Write",
+    "--setting-sources",
+    "project",
+    "--no-session-persistence",
+    "--max-budget-usd",
+    "0.50"
+  ],
+  "claude_version": "2.1.334 (Claude Code)",
+  "resultado": {
+    "harness": "claude",
+    "modelo": "claude-haiku-5-5",
+    "exit": "0",
+    "segundos": 5.2,
+    "candado": "ok",
+    "candado_repo_temporal": "primero=TOMADO segundo=DENEGADO",
+    "candado_dir_actual": "primero=TOMADO segundo=DENEGADO",
+    "artefacto": "si",
+    "costo": "0.0017",
+    "campos_usage": "cache_creation,cache_creation_input_tokens,cache_read_input_tokens,fallback_credit,inference_geo,input_tokens,iterations,output_tokens,output_tokens_details,server_tool_use,service_tier,speed",
+    "claves_json": "api_error_status,credential_expires_at,duration_api_ms,duration_ms,fast_mode_disabled_reason,fast_mode_state,first_content_frame_ms,is_error,modelUsage,num_turns,permission_denials,queued_turn_count,result,result_index,safety_stops,session_id,stop_reason,subagent_stats,subtype,terminal_reason,time_to_request_ms,total_cost_usd,ttft_ms,ttft_stream_ms,type,usage,uuid",
+    "is_error": "False",
+    "agent_type": "probe",
+    "entorno_heredado": "si",
+    "hook_disparo": "si",
+    "herramientas_vistas": "Bash,Write",
+    "permission_denials": "[]",
+    "max_budget_usd": "existe"
+  },
+  "registros_del_hook": [
+    {
+      "stdin": {
+        "session_id": "fdcddf84-85aa-4363-baec-15a3c6d168fb",
+        "transcript_path": "/home/usuario/.claude/projects/-tmp-factory-bench-work-ng8qyjhf-factory-bench-pjr4oydy/fdcddf84-85aa-4363-baec-15a3c6d168fb.jsonl",
+        "cwd": "/tmp/factory-bench-work-ng8qyjhf/factory-bench-pjr4oydy",
+        "prompt_id": "fd3b54df-714e-4bef-aa1a-438f4a90fded",
+        "permission_mode": "acceptEdits",
+        "agent_type": "probe",
+        "effort": {
+          "level": "medium"
+        },
+        "hook_event_name": "PreToolUse",
+        "tool_name": "Write",
+        "tool_input": {
+          "file_path": "/tmp/factory-bench-work-ng8qyjhf/factory-bench-pjr4oydy/probe.txt",
+          "content": "ok"
+        },
+        "tool_use_id": "toolu_013ZsYGYZnDg423ZZbBjk1Kn"
+      },
+      "env": {
+        "CLAUDE_CODE_AGENT": "probe",
+        "CLAUDE_CODE_ENTRYPOINT": "sdk-cli",
+        "CLAUDE_CODE_SESSION_ATTENDED": "0",
+        "CLAUDE_CODE_MESSAGING_TOKEN": "03c4c7a072a900af3d9ca6e5f5730b0b",
+        "CLAUDE_CODE_HOST_SHORT_TEMP_DIRS": "1",
+        "CLAUDE_CODE_CHILD_SESSION": "1",
+        "PROBE_OUT": "/tmp/factory-bench-work-ng8qyjhf/probe.jsonl",
+        "FACTORY_AGENT": "probe",
+        "CLAUDE_CODE_CHILD_NOTES_DIR": "/tmp/claude-1000/-tmp-factory-bench-work-ng8qyjhf-factory-bench-pjr4oydy/fdcddf84-85aa-4363-baec-15a3c6d168fb/started",
+        "FACTORY_JOB": "smoke",
+        "CLAUDE_EFFORT": "medium",
+        "CLAUDE_PID": "65926",
+        "CLAUDE_JOB_DIR": "/home/usuario/.claude/jobs/1f99b88a",
+        "CLAUDE_CODE_SESSION_ID": "fdcddf84-85aa-4363-baec-15a3c6d168fb",
+        "CLAUDE_PROJECT_DIR": "/tmp/factory-bench-work-ng8qyjhf/factory-bench-pjr4oydy",
+        "CLAUDE_CODE_EXECPATH": "/home/usuario/.local/share/claude/versions/2.1.333",
+        "FACTORY_BENCH": "1",
+        "CLAUDE_CODE_MESSAGING_SOCKET": "/run/user/1000/cc-socks/65926.sock"
+      }
+    },
+    {
+      "stdin": {
+        "session_id": "fdcddf84-85aa-4363-baec-15a3c6d168fb",
+        "transcript_path": "/home/usuario/.claude/projects/-tmp-factory-bench-work-ng8qyjhf-factory-bench-pjr4oydy/fdcddf84-85aa-4363-baec-15a3c6d168fb.jsonl",
+        "cwd": "/tmp/factory-bench-work-ng8qyjhf/factory-bench-pjr4oydy",
+        "prompt_id": "fd3b54df-714e-4bef-aa1a-438f4a90fded",
+        "permission_mode": "acceptEdits",
+        "agent_type": "probe",
+        "effort": {
+          "level": "medium"
+        },
+        "hook_event_name": "PreToolUse",
+        "tool_name": "Bash",
+        "tool_input": {
+          "command": "echo probe",
+          "description": "Print probe text"
+        },
+        "tool_use_id": "toolu_01P8BNEGY1DskcnZTa8vxG5r"
+      },
+      "env": {
+        "CLAUDE_CODE_AGENT": "probe",
+        "CLAUDE_CODE_ENTRYPOINT": "sdk-cli",
+        "CLAUDE_CODE_SESSION_ATTENDED": "0",
+        "CLAUDE_CODE_MESSAGING_TOKEN": "03c4c7a072a900af3d9ca6e5f5730b0b",
+        "CLAUDE_CODE_HOST_SHORT_TEMP_DIRS": "1",
+        "CLAUDE_CODE_CHILD_SESSION": "1",
+        "PROBE_OUT": "/tmp/factory-bench-work-ng8qyjhf/probe.jsonl",
+        "FACTORY_AGENT": "probe",
+        "CLAUDE_CODE_CHILD_NOTES_DIR": "/tmp/claude-1000/-tmp-factory-bench-work-ng8qyjhf-factory-bench-pjr4oydy/fdcddf84-85aa-4363-baec-15a3c6d168fb/started",
+        "FACTORY_JOB": "smoke",
+        "CLAUDE_EFFORT": "medium",
+        "CLAUDE_PID": "65926",
+        "CLAUDE_JOB_DIR": "/home/usuario/.claude/jobs/1f99b88a",
+        "CLAUDE_CODE_SESSION_ID": "fdcddf84-85aa-4363-baec-15a3c6d168fb",
+        "CLAUDE_PROJECT_DIR": "/tmp/factory-bench-work-ng8qyjhf/factory-bench-pjr4oydy",
+        "CLAUDE_CODE_EXECPATH": "/home/usuario/.local/share/claude/versions/2.1.333",
+        "FACTORY_BENCH": "1",
+        "CLAUDE_CODE_MESSAGING_SOCKET": "/run/user/1000/cc-socks/65926.sock"
+      }
+    }
+  ],
+  "stderr_cola": [],
+  "gasto_usd": 0.0017
+}

@@ -1,0 +1,31 @@
+{
+  "attempt": 1,
+  "sha": "3e8d00800c420612d6577c6f30dedaee293482dd",
+  "verdict": "PASS",
+  "reasons": [],
+  "changed_files": [
+    "golden_app/calc.py",
+    "tests/test_calc.py"
+  ],
+  "observed_surfaces": [
+    "app",
+    "tests"
+  ],
+  "added_reviewers": [],
+  "at": "2026-12-02T02:03:25+00:00",
+  "vacuous": false,
+  "steps": [
+    {
+      "tipo": "test",
+      "etiqueta": "Tests",
+      "exit": 0,
+      "conteo": 5
+    }
+  ],
+  "counts": {
+    "Tests": 5
+  },
+  "unknown_counts": [],
+  "holdout": "skipped: sin commands.holdout",
+  "canary": "no v\u00e1lido"
+}

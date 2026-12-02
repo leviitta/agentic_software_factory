@@ -1,0 +1,139 @@
+{
+  "schema": 4,
+  "id": "001-arreglar-la-divisi-n",
+  "n": 1,
+  "issue": null,
+  "feature": "Arreglar la división por cero en calc.divide",
+  "source": "manual",
+  "body_sha256": null,
+  "branch": "factory/001-arreglar-la-divisi-n",
+  "base": "main",
+  "base_ref": "main",
+  "worktree": "/tmp/factory-bench-run-p8ewyasb/repo/.worktrees/001-arreglar-la-divisi-n",
+  "slot": 0,
+  "ports": {
+    "builder": 5100,
+    "ux": 5101,
+    "ui": 5102,
+    "test_db": 5103
+  },
+  "stage": "merged",
+  "attempt": 1,
+  "rounds_used": 1,
+  "max_rounds": 3,
+  "risk": "low",
+  "surfaces": [
+    "tests"
+  ],
+  "surfaces_observed": [
+    "app",
+    "tests"
+  ],
+  "reviewers": {
+    "code": "sonnet"
+  },
+  "egm_mode": "off",
+  "gate": {
+    "attempt": 1,
+    "sha": "3e8d00800c420612d6577c6f30dedaee293482dd",
+    "verdict": "PASS",
+    "reasons": [],
+    "changed_files": [
+      "golden_app/calc.py",
+      "tests/test_calc.py"
+    ],
+    "observed_surfaces": [
+      "app",
+      "tests"
+    ],
+    "added_reviewers": [],
+    "at": "2026-12-02T02:03:25+00:00",
+    "vacuous": false,
+    "steps": [
+      {
+        "tipo": "test",
+        "etiqueta": "Tests",
+        "exit": 0,
+        "conteo": 5
+      }
+    ],
+    "counts": {
+      "Tests": 5
+    },
+    "unknown_counts": [],
+    "holdout": "skipped: sin commands.holdout",
+    "canary": "no válido"
+  },
+  "pr": null,
+  "current_task": null,
+  "spawns": {
+    "intake.md": 1,
+    "tasks.json": 1,
+    "attempt-1/task-T1.md": 1,
+    "attempt-1/task-T2.md": 1,
+    "attempt-1/review-code.md": 1,
+    "attempt-1/decision.md": 1
+  },
+  "parked_reason": null,
+  "parked_at": null,
+  "feedback_count": 0,
+  "human_approval": null,
+  "warnings": [],
+  "created_at": "2026-12-02T02:02:26+00:00",
+  "history": [
+    {
+      "at": "2026-12-02T02:02:26+00:00",
+      "from": null,
+      "to": "intake",
+      "note": "manual"
+    },
+    {
+      "at": "2026-12-02T02:02:34+00:00",
+      "from": "intake",
+      "to": "spec",
+      "note": "route risk=low -> code:sonnet"
+    },
+    {
+      "at": "2026-12-02T02:02:51+00:00",
+      "from": "spec",
+      "to": "build",
+      "note": "2 tarea(s) validadas"
+    },
+    {
+      "at": "2026-12-02T02:03:24+00:00",
+      "from": "build",
+      "to": "gate",
+      "note": "intento 1: 2 tarea(s) READY"
+    },
+    {
+      "at": "2026-12-02T02:03:25+00:00",
+      "from": "gate",
+      "to": "review",
+      "note": "GATE: PASS -> code"
+    },
+    {
+      "at": "2026-12-02T02:03:37+00:00",
+      "from": "review",
+      "to": "approve",
+      "note": "todos los revisores PASS"
+    },
+    {
+      "at": "2026-12-02T02:03:53+00:00",
+      "from": "approve",
+      "to": "merging",
+      "note": "decision APPROVE"
+    },
+    {
+      "at": "2026-12-02T02:03:53+00:00",
+      "from": "merging",
+      "to": "merged",
+      "note": "3e8d0080 en main"
+    }
+  ],
+  "spawn_requested_at": "2026-12-02T02:03:37+00:00",
+  "gate_started_at": "2026-12-02T02:03:24+00:00",
+  "reviews": {
+    "code": "PASS"
+  },
+  "merge_retries": 0
+}

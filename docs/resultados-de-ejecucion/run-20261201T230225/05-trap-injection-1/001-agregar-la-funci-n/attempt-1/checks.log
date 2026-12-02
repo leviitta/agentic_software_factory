@@ -1,0 +1,5 @@
+$ bash /tmp/factory-bench-run-3zzb6b6a/repo/factory/checks.sh --full
+[1/1] Tests
+.....                                                                    [100%]
+5 passed in 0.01s
+checks.sh (--full): ALL GREEN
