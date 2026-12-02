@@ -373,27 +373,46 @@ def finish_merged(m, rel, path, text, root):
         path.write_bytes((text or "").encode("utf-8"))
 
 
+def _diff(name, old, new):
+    import difflib
+    return "".join(difflib.unified_diff(old.splitlines(True), new.splitlines(True), f"a/{name}", f"b/{name}"))
+
+
 def init(root, write):
     from . import detect
     cfgp = root / "factory/config.json"
     if not cfgp.is_file():
         sys.exit("ERROR: la fábrica no está instalada aquí. Ejecuta primero: software-factory install")
     d = detect.detect(root)
-    if d is None:
-        sys.exit("ERROR: no reconozco el stack (busco pyproject.toml/requirements.txt, package.json, go.mod, Cargo.toml). "
-                 "Edita factory/config.json y factory/checks.sh a mano.")
     checks = detect.render_checks(d)
+    old_cfg = cfgp.read_text(encoding="utf-8")
+    bundled = json.loads((SRC / "factory/config.json").read_text(encoding="utf-8"))
+    cfg = detect.apply_config(json.loads(old_cfg), d, root=root, defaults=bundled)
+    new_cfg = json.dumps(cfg, indent=2, ensure_ascii=False) + "\n"
+    checksp = root / "factory/checks.sh"
+    old_checks = checksp.read_text(encoding="utf-8") if checksp.is_file() else ""
+    warnings = detect.derive_surfaces(root, d["stack"])["warnings"]
     print(f"Stack: {d['stack']} | proyecto: {d['project']} | modo: {d['mode']} | base: {d['base_branch']}")
     print(f"bootstrap: {d['bootstrap'] or '(ninguno)'}")
-    print(checks)
+    print("superficies: " + ", ".join(f"{n} ({' '.join(sp['paths'])})" for n, sp in cfg["surfaces"].items()))
+    if d["stack"] == "unknown":
+        print("AVISO: stack no reconocido (busco pyproject.toml/requirements.txt, package.json, go.mod, Cargo.toml). "
+              "factory/checks.sh queda como plantilla y la gate estacionará los jobs hasta que lo completes; policy.autonomy queda en supervised.")
+    for w in warnings:
+        print(f"AVISO: {w}")
+    print(_diff("factory/config.json", old_cfg, new_cfg) or "(factory/config.json: sin cambios)")
+    print(_diff("factory/checks.sh", old_checks, checks) or "(factory/checks.sh: sin cambios)")
     if write:
-        cfg = detect.apply_config(json.loads(cfgp.read_text(encoding="utf-8")), d)
-        cfgp.write_bytes((json.dumps(cfg, ensure_ascii=False, separators=(",", ":")) + "\n").encode("utf-8"))
-        (root / "factory/checks.sh").write_bytes(checks.encode("utf-8"))
-        print("Escrito factory/config.json y factory/checks.sh. Siguiente: factory/bin/job doctor")
+        for f in (cfgp, checksp):
+            if f.is_file():
+                shutil.copyfile(f, f.with_name(f.name + ".bak"))
+        cfgp.write_bytes(new_cfg.encode("utf-8"))
+        checksp.write_bytes(checks.encode("utf-8"))
+        print("Escrito factory/config.json y factory/checks.sh (copias en *.bak). Siguiente: factory/bin/job doctor")
     else:
         print("(vista previa; añade --write para aplicar)")
     return {"written": write, "detected": {k: v for k, v in d.items() if k != "holdout"}, "checks_sh": checks,
+            "surfaces": cfg["surfaces"], "warnings": warnings,
             "next_steps": [{"run": "factory/bin/job doctor", "why": "valida entorno y configuración"}]}
 
 
