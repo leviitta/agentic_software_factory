@@ -32,6 +32,10 @@ jobs:
         run: uv run --no-project python tests/test_installer.py
       - name: guard (casos adversariales, sin LLM y sin costo)
         run: uv run --no-project python bench/test_guard.py
+      - name: banco (autoverificación de las tareas doradas y del humo, sin LLM y sin costo)
+        run: |
+          uv run --no-project python bench/run.py --self-test
+          uv run --no-project python bench/smoke_harness.py --self-test
       - name: selftest sobre el código del repo
         run: factory/bin/selftest
       - name: instalar en un repo limpio (empaquetado + instalador), correr su selftest y desinstalar

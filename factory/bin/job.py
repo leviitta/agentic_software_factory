@@ -751,10 +751,10 @@ def existing_issue_jobs():
     return {j.get("issue") for j in all_jobs() if j.get("issue")}
 
 
-def create_job(issue=None, title=None, source="manual"):
+def create_job(issue=None, title=None, source="manual", body=""):
     if free_slot() is None:
         raise NoSlot(f"sin slot libre (concurrency={CFG['concurrency']})")
-    body, body_sha = "", None
+    body_sha = None
     if issue is not None:
         if issue in existing_issue_jobs():
             raise Refused(f"el issue #{issue} ya tiene un job")
@@ -1739,7 +1739,8 @@ def cmd_create(args):
                 raise Refused("no hay ítems '- [ ]' en factory/backlog.md")
             j = create_job(title=c[0], source="backlog")
         else:
-            j = create_job(title=ref, source="manual")
+            body = Path(args["file"]).read_text(encoding="utf-8") if args.get("file") else ""  # cuerpo del issue (datos no confiables)
+            j = create_job(title=ref, source="manual", body=body)
     print(j["id"])
 
 
@@ -2301,7 +2302,7 @@ USAGE = """factory/bin/job <comando>
   queue | summary | status <id> | locks
   status --stuck              lista los jobs atascados (etapa activa sin actividad por más de safety.stuck_minutes)
   why <id>                    por qué está parado un job: etapa, de qué espera, últimos spawns, log y siguiente acción
-  create <issue|"título"|--backlog>
+  create <issue|"título"|--backlog> [--file cuerpo.md]   (--file: cuerpo del issue de un job manual)
   feedback <id> [--file F]    (o stdin)   needs-human -> build, reinicia rondas
   approve <id> [--file F]     aprobación humana -> merging
   reply <id> [--file F]       respuesta del autor (modo local) needs-info -> intake
