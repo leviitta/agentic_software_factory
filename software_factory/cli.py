@@ -144,8 +144,6 @@ def ensure_deps(chosen, dry):
             if binary and not shutil.which(binary):
                 print(f"  ! {name} instalado, pero '{binary}' no está en el PATH (¿~/.local/bin?): añádelo a PATH")
             done.append(name)
-            if binary == "headroom":
-                print("  ! headroom: arranca el proxy (`headroom proxy`) y lanza claude con ANTHROPIC_BASE_URL=http://127.0.0.1:8787; sin eso `doctor` marca ERROR")
         except Exception as e:  # sin red, sin permisos, tool ausente…
             print(f"  ! {name}: falló ({e}). Instálalo a mano; la fábrica sigue instalada.")
     return done
@@ -515,6 +513,10 @@ def _run(a):
     if not a.no_deps:
         print("==> Dependencias de usuario (fuera del repo)")
         res["deps_installed"] = ensure_deps(chosen, a.dry_run)
+    if not a.dry_run:
+        print("==> IMPORTANTE: relanza tu agente a través de Headroom (arranca el proxy solo; sin esto `factory/bin/job doctor` marca ERROR):")
+        print("      headroom wrap claude --memory --code-graph --serena-instructions agents --permission-mode auto --model opusplan")
+        print("    con otro harness: headroom wrap <codex|opencode|…> (los flags --permission-mode y --model son de claude)")
     return res
 
 
