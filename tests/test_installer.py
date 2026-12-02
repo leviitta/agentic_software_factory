@@ -176,6 +176,21 @@ class InstallerTests(unittest.TestCase):
         run("uninstall", str(self.root))
         self.assertEqual(snapshot(self.root), before)
 
+    def test_runtime_files_are_ignored_and_purged_only_with_flag(self):
+        run("install", str(self.root), "--harness", "claude")
+        ignore = (self.root / ".gitignore").read_text(encoding="utf-8").splitlines()
+        for line in ("factory/spend.jsonl", "factory/spend.lock", "factory/canary.json", "factory/*.bak"):
+            self.assertIn(line, ignore)
+        fdir = self.root / "factory"
+        for name in ("spend.jsonl", "spend.lock", "canary.json", "config.json.bak"):
+            (fdir / name).write_text("x", encoding="utf-8")
+        run("uninstall", str(self.root))
+        self.assertTrue((fdir / "spend.jsonl").exists(), "sin --purge-jobs se conserva el libro de gasto")
+        run("install", str(self.root), "--harness", "claude")  # el uninstall anterior borró el manifiesto
+        run("uninstall", str(self.root), "--purge-jobs")
+        for name in ("spend.jsonl", "spend.lock", "canary.json", "config.json.bak"):
+            self.assertFalse((fdir / name).exists(), f"--purge-jobs debe borrar {name}")
+
     def test_reinstall_keeps_user_git_permission(self):
         """Una instalación nunca quita permisos del usuario, aunque el fragmento ya no autorice Bash(git:*)."""
         (self.root / ".claude").mkdir()

@@ -313,6 +313,12 @@
     }
   },
   "safety": {
+    "spawn_timeout_sec": 1800,
+    "run_max_idle_sec": 7200,
+    "scrub_env": [],
+    "budget": {
+      "unmeasured_usd_per_spawn": 1.0
+    },
     "guard": {
       "bash_allow": {
         "implementer": [

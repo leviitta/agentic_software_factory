@@ -885,7 +885,7 @@ def make_spawn(job, agent, output, contract, lines, model_alias=None, port=None,
                         "No edites job.json ni ningún archivo de estado: solo factory/bin/job los escribe."])
     if n > 1:
         prompt += f"\n\nReintento {n}/{limit}: el intento anterior no dejó un archivo válido en {output}."
-    return {"job": job["id"], "agent": agent, "model": alias, "model_id": model_id,
+    return {"job": job["id"], "agent": agent, "model": alias, "model_id": model_id, "stage": job["stage"],
             "cwd": cwd or job["worktree"], "output": str(output), "contract": contract,
             "attempt": job["attempt"], "prompt": prompt}
 
@@ -1445,17 +1445,31 @@ def cmd_status(args):
 
 def cmd_summary(_args):
     for j in all_jobs():
-        cost = 0.0
+        measured = estimated = 0.0
+        n_est = n_unmeasured = 0
         cp = jdir(j) / "costs.jsonl"
         if cp.is_file():
             for line in cp.read_text(encoding="utf-8").splitlines():
                 try:
-                    cost += float(json.loads(line).get("usd", 0))
-                except Exception:
-                    pass
+                    e = json.loads(line)
+                except ValueError:
+                    continue
+                usd = e.get("usd") if isinstance(e, dict) else None
+                if not isinstance(usd, (int, float)) or isinstance(usd, bool):
+                    n_unmeasured += 1  # nunca se muestra como $0: es "no medido" (incluye las líneas históricas)
+                elif e.get("estimated"):
+                    estimated += usd
+                    n_est += 1
+                else:
+                    measured += usd
+        cost = f"costo medido=${measured:.3f}"
+        if n_est:
+            cost += f" + estimado=${estimated:.2f} ({n_est} spawns)"
+        if n_unmeasured:
+            cost += f" + {n_unmeasured} spawns no medidos"
         print(f"{j['id']} | #{j.get('issue') or '-'} | {j['stage']} | intento {j.get('attempt', 0)} | "
               f"ronda {j.get('rounds_used', 0)}/{j.get('max_rounds')} | risk={j.get('risk')} | "
-              f"reviews={j.get('reviews', {})} | costo medido=${cost:.3f}"
+              f"reviews={j.get('reviews', {})} | {cost}"
               + (f" | {j['parked_reason']}" if j.get("parked_reason") else ""))
 
 

@@ -130,6 +130,20 @@ Un job se detiene en `needs-human` si el riesgo es `high`, toca `auth`/`payments
 o el issue cambió tras el snapshot. Respóndele con `factory/bin/job feedback <id> --file nota.md`,
 `approve <id>` o `reject <id>`. Los artefactos de cada job quedan en `factory/jobs/<id>/` (ignorado por git).
 
+## Seguridad y control
+
+Todo lo de esta sección se activa con el bloque `safety` de `factory/config.json` (las instalaciones nuevas lo traen;
+una instalación existente conserva su `config.json` y debe agregarlo a mano). Diseño: `docs/designs/factory-trustworthy.md`.
+
+- **Guard.** El hook `PreToolUse` bloquea a los agentes de la fábrica fuera de su artefacto y de su worktree, y solo les deja los
+  comandos de Bash de `safety.guard.bash_allow` para su rol. No es un sandbox, y solo claude tiene hook: los otros cuatro
+  harnesses son experimentales y no aptos para uso desatendido. Cada denegación queda en `factory/jobs/<id>/guard.log`.
+- **Timeout de spawn.** `safety.spawn_timeout_sec` (1800 s): al vencer, `run.py` mata al agente **y a sus procesos hijos** y sigue con
+  los demás jobs. Límite: el agente corre en su propio grupo de procesos, así que `Ctrl-C` en `run.py` no lo alcanza.
+- **Costo.** Cada spawn anota en `factory/jobs/<id>/costs.jsonl` y en `factory/spend.jsonl` su costo medido (`total_cost_usd`, solo
+  claude) o, si no se pudo medir, la estimación fija `safety.budget.unmeasured_usd_per_spawn` marcada como `estimated`. `job summary`
+  los muestra por separado y nunca como `$0`. `safety.scrub_env` lista variables (p. ej. `GH_TOKEN`) que se quitan del entorno del agente.
+
 ## Plataformas
 
 | Plataforma | Instalador | Fábrica (`factory/bin/*`) | Verificado en CI |
