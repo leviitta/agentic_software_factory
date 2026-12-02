@@ -113,8 +113,6 @@ class InstallerTests(unittest.TestCase):
         with self.assertRaises(SystemExit):  # sin fábrica instalada
             run("init", str(self.root))
         run("install", str(self.root), "--harness", "claude")
-        with self.assertRaises(SystemExit):  # stack desconocido
-            run("init", str(self.root))
         (self.root / "package.json").write_text('{"scripts":{"lint":"x","test":"y","test:e2e":"z"}}')
         (self.root / "pnpm-lock.yaml").write_text("")
         cfg0 = (self.root / "factory/config.json").read_bytes()
@@ -130,7 +128,7 @@ class InstallerTests(unittest.TestCase):
         self.assertIn('if [[ "$MODE" == "--full" ]]', sh)  # e2e solo en --full
         if os.name != "nt":  # en Windows "bash" suele ser el de WSL, no Git Bash
             self.assertEqual(subprocess.run(["bash", "-n", str(self.root / "factory/checks.sh")]).returncode, 0)
-        run("uninstall", str(self.root), "--force")  # init no rompe la desinstalación
+        run("uninstall", str(self.root), "--force", "--purge-jobs")  # init no rompe la desinstalación (los .bak son estado de ejecución)
         self.assertFalse((self.root / "factory").exists())
 
     def test_json_mode_for_agents(self):
@@ -330,6 +328,140 @@ class InstallerTests(unittest.TestCase):
     def test_uninstall_without_install_fails(self):
         with self.assertRaises(SystemExit):
             run("uninstall", str(self.root))
+
+
+class InitTests(unittest.TestCase):
+    """`init` universal: stack desconocido, superficies derivadas, workspaces, .bak y vista previa."""
+
+    def setUp(self):
+        self._t = tempfile.TemporaryDirectory()
+        self.root = Path(self._t.name).resolve()
+        subprocess.run(["git", "init", "-q", str(self.root)], check=True)
+
+    def tearDown(self):
+        self._t.cleanup()
+
+    def files(self, mapping):
+        for rel, text in mapping.items():
+            p = self.root / rel
+            p.parent.mkdir(parents=True, exist_ok=True)
+            p.write_text(text, encoding="utf-8")
+        subprocess.run(["git", "-C", str(self.root), "add", *mapping], check=True)
+
+    def cfg(self):
+        return json.loads((self.root / "factory/config.json").read_text(encoding="utf-8"))
+
+    def install(self):
+        run("install", str(self.root), "--harness", "claude")
+
+    def test_unknown_stack_does_not_fail_and_leaves_a_template_checks_sh(self):
+        self.install()
+        self.files({"notes.txt": "nada de código\n"})
+        out = run("init", str(self.root), "--write")
+        self.assertIn("stack no reconocido", out)
+        sh = (self.root / "factory/checks.sh").read_text(encoding="utf-8")
+        self.assertIn("no checks configured", sh)
+        self.assertIn("FACTORY-TEMPLATE-UNCONFIGURED", sh)
+        self.assertEqual(self.cfg()["policy"]["autonomy"], "supervised")
+
+    def test_preview_prints_a_diff_and_write_keeps_bak_copies(self):
+        self.install()
+        self.files({"app/main.py": "x = 1\n"})
+        before_cfg = (self.root / "factory/config.json").read_bytes()
+        before_checks = (self.root / "factory/checks.sh").read_bytes()
+        out = run("init", str(self.root))
+        self.assertIn("--- a/factory/config.json", out)
+        self.assertIn("+++ b/factory/checks.sh", out)
+        self.assertEqual((self.root / "factory/config.json").read_bytes(), before_cfg)
+        run("init", str(self.root), "--write")
+        self.assertEqual((self.root / "factory/config.json.bak").read_bytes(), before_cfg)
+        self.assertEqual((self.root / "factory/checks.sh.bak").read_bytes(), before_checks)
+        self.assertTrue((self.root / "factory/config.json").read_text(encoding="utf-8").splitlines()[1].startswith('  "'),
+                        "config.json con sangría de 2 espacios, no minificado")
+
+    def test_surfaces_come_from_the_real_directories(self):
+        self.install()
+        self.files({"pyproject.toml": "[project]\nname='x'\n", "app/main.py": "x = 1\n", "app/auth/login.py": "y = 2\n",
+                    "billing/charge.py": "z = 3\n", "tests/test_main.py": "def test_a(): pass\n", "docs/readme.md": "hola\n"})
+        run("init", str(self.root), "--write")
+        cfg = self.cfg()
+        s = cfg["surfaces"]
+        self.assertEqual(s["app"]["paths"], ["app/", "billing/"])
+        self.assertEqual(s["tests"]["paths"], ["tests/"])
+        self.assertEqual(s["auth"]["paths"], ["app/auth/"])
+        self.assertEqual(s["payments"]["paths"], ["billing/"])
+        self.assertNotIn("ui", s, "las superficies de la plantilla que no coinciden con nada se quitan")
+        impl = cfg["agents"]["implementers"]
+        self.assertEqual(impl["backend-implementer"]["paths"], ["app/", "app/auth/", "billing/"])
+        self.assertEqual(impl["qa-test-implementer"]["paths"], ["tests/"])
+        for n in ("auth", "payments"):  # los nombres que policy.* ya referencia
+            self.assertIn(n, cfg["policy"]["human_approval"]["surfaces"])
+            self.assertIn(n, cfg["policy"]["surface_risk_floor"])
+
+    def test_without_code_directories_the_app_surface_is_the_whole_repo(self):
+        self.install()
+        self.files({"pyproject.toml": "[project]\nname='x'\n", "script.py": "x = 1\n"})
+        run("init", str(self.root), "--write")
+        self.assertEqual(self.cfg()["surfaces"]["app"]["paths"], ["*"])
+
+    def test_a_surface_that_already_matches_is_kept(self):
+        self.install()
+        self.files({"app/main.py": "x = 1\n", "src/api/mine.py": "y = 2\n"})
+        run("init", str(self.root), "--write")
+        s = self.cfg()["surfaces"]
+        self.assertIn("backend", s, "src/api/ coincide con archivos rastreados: se conserva")
+        self.assertEqual(s["backend"]["paths"][0], "src/api/")
+        self.assertEqual(s["app"]["paths"], ["app/", "src/"])
+
+    def test_workspaces_become_surfaces_and_unknown_formats_warn(self):
+        self.install()
+        self.files({"package.json": json.dumps({"workspaces": ["packages/*"]}), "packages/a/index.js": "1\n", "packages/b/index.js": "2\n",
+                    "pnpm-workspace.yaml": "packages:\n  - 'apps/*'\n  - \"tools/cli\"  # comentario\n", "apps/web/x.ts": "3\n",
+                    "tools/cli/y.ts": "4\n", "go.work": "go 1.21\nuse (\n\t./svc/one\n\t./svc/two\n)\nuse ./svc/three\n",
+                    "svc/one/a.go": "a\n", "svc/two/b.go": "b\n", "svc/three/c.go": "c\n",
+                    "Cargo.toml": '[workspace]\nmembers = [\n  "crates/x",\n  "crates/y",\n]\n', "crates/x/lib.rs": "x\n", "crates/y/lib.rs": "y\n"})
+        from software_factory import detect
+        der = detect.derive_surfaces(self.root, "node")
+        names = set(der["surfaces"])
+        for n in ("packages-a", "packages-b", "apps-web", "tools-cli", "svc-one", "svc-two", "svc-three", "crates-x", "crates-y"):
+            self.assertIn(n, names)
+        self.assertEqual(der["warnings"], [])
+        self.files({"pnpm-workspace.yaml": "otra cosa: 1\n"})
+        self.assertTrue(any("pnpm-workspace.yaml" in w for w in detect.derive_surfaces(self.root, "node")["warnings"]))
+
+    def test_init_adds_safety_autonomy_and_transitions_to_an_old_config(self):
+        self.install()
+        cfgp = self.root / "factory/config.json"
+        old = self.cfg()
+        old.pop("safety")
+        old["policy"].pop("autonomy")
+        old["state_machine"]["transitions"]["needs-human"] = ["build"]
+        cfgp.write_text(json.dumps(old), encoding="utf-8")
+        self.files({"app/main.py": "x = 1\n"})
+        run("init", str(self.root), "--write")
+        cfg = self.cfg()
+        self.assertEqual(cfg["policy"]["autonomy"], "supervised")
+        self.assertEqual(cfg["safety"]["spawn_timeout_sec"], 1800)
+        for dest in ("intake", "spec", "gate", "review", "approve"):
+            self.assertIn(dest, cfg["state_machine"]["transitions"]["needs-human"])
+
+    def test_mode_github_needs_a_github_remote_and_gh_auth(self):
+        from software_factory import detect
+        subprocess.run(["git", "-C", str(self.root), "remote", "add", "origin", "https://github.com/o/r.git"], check=True)
+        with mock.patch.object(detect, "_gh_ok", return_value=False):
+            self.assertEqual(detect._git_info(self.root)["mode"], "local")
+        with mock.patch.object(detect, "_gh_ok", return_value=True):
+            self.assertEqual(detect._git_info(self.root)["mode"], "github")
+
+    def test_bak_copies_survive_uninstall_and_go_with_purge_jobs(self):
+        self.install()
+        self.files({"app/main.py": "x = 1\n"})
+        run("init", str(self.root), "--write")
+        run("uninstall", str(self.root), "--force")
+        self.assertTrue((self.root / "factory/config.json.bak").is_file(), "sin --purge-jobs se conservan")
+        run("install", str(self.root), "--harness", "claude")
+        run("uninstall", str(self.root), "--force", "--purge-jobs")
+        self.assertEqual(list((self.root / "factory").rglob("*")), [], "factory/ ya existía (por los .bak): queda vacío")
 
 
 if __name__ == "__main__":

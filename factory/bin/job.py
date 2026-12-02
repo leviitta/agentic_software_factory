@@ -2219,6 +2219,15 @@ def cmd_doctor(args):
         errs.append(".worktrees/ no está en .gitignore")
     if not run(["git", "ls-files", "factory/bin/job.py", "factory/config.json"], cwd=REPO, check=False).stdout.strip():
         warns.append("factory/ no está commiteado en la base: los worktrees no tendrán la fábrica ni las rutas protegidas")
+    tracked = run(["git", "ls-files"], cwd=REPO, check=False).stdout.splitlines()
+    covered = {n: sum(1 for f in tracked if any(path_under(f, p) for p in sp.get("paths", [])))
+               for n, sp in c.get("surfaces", {}).items()}
+    if not any(covered.values()):
+        warns.append("ninguna superficie de config.surfaces coincide con archivos rastreados: la política de aprobación humana no "
+                     "disparará (ejecuta `software-factory init --write`)")
+    for n in ("auth", "payments"):
+        if n in covered:
+            (oks if covered[n] else warns).append(f"superficie {n}: {covered[n]} archivo(s) rastreado(s) en {', '.join(c['surfaces'][n].get('paths', []))}")
     if autonomy() not in ("supervised", "autonomous"):
         errs.append(f"policy.autonomy debe ser supervised o autonomous (es '{autonomy()}')")
     elif autonomy() == "autonomous":

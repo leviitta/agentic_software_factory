@@ -1071,6 +1071,15 @@ class AutonomyTests(unittest.TestCase):
         self.assertIn("run.py no arranca", r.stdout + r.stderr)
         self.assertFalse(f.jobs(), "no debe haber tocado ningún job")
 
+    def test_doctor_warns_when_no_surface_matches_tracked_files(self):
+        f = self.factory("supervised")
+        d = f.job("doctor", check=False)
+        self.assertNotIn("ninguna superficie", d.stdout, "src/api/ sí tiene archivos rastreados")
+        self.assertIn("superficie auth: 0 archivo(s)", d.stdout)
+        os.makedirs(self.tmp + "/otro")
+        g = Factory(self.tmp + "/otro", cfg_over={"surfaces": {"app": {"paths": ["nada/"], "reviewers": ["code"]}}})
+        self.assertIn("ninguna superficie de config.surfaces coincide", g.job("doctor", check=False).stdout)
+
     def test_doctor_check_autonomy_is_ok_when_supervised(self):
         f = self.factory("supervised")
         self.assertEqual(f.job("doctor", "--check", "autonomy", check=False).returncode, 0)

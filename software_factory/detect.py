@@ -1,7 +1,10 @@
 """`software-factory init`: detecta el stack del repo y propone config.json + checks.sh."""
+import copy
+import fnmatch
 import json
 import re
 import shlex
+import shutil
 import subprocess
 from pathlib import Path
 
@@ -22,7 +25,16 @@ def _git_info(root):
     url = _git(root, "remote", "get-url", "origin")
     base = _git(root, "symbolic-ref", "--short", "refs/remotes/origin/HEAD").removeprefix("origin/")
     base = base or _git(root, "branch", "--show-current") or "main"
-    return {"base_branch": base, "remote": "origin", "mode": "github" if "github.com" in url else "local"}
+    return {"base_branch": base, "remote": "origin", "mode": "github" if "github.com" in url and _gh_ok() else "local"}
+
+
+def _gh_ok():
+    if not shutil.which("gh"):
+        return False
+    try:
+        return subprocess.run(["gh", "auth", "status"], capture_output=True, timeout=20).returncode == 0
+    except (OSError, subprocess.SubprocessError):
+        return False
 
 
 def _python(root):
@@ -85,8 +97,8 @@ def detect(root):
             break
     else:
         stack = _python(root) if any((root / f).exists() for f in ("pyproject.toml", "requirements.txt", "setup.py")) else None
-    if stack is None:
-        return None
+    if stack is None:  # stack no soportado: el diccionario habitual, sin pasos; checks.sh quedará como plantilla
+        stack = {"stack": "unknown", "bootstrap": "", "fast": [], "full_only": [], "holdout": ""}
     return {**stack, "project": re.sub(r"[^\w.-]+", "-", root.name), **_git_info(root)}
 
 
@@ -179,7 +191,168 @@ def render_checks(d):
     return "\n".join(out) + "\n"
 
 
-def apply_config(cfg, d):
+# ----------------------------------------------------------------------------
+# Superficies derivadas de la estructura del repo (docs/designs/factory-trustworthy.md, sección 8)
+# ----------------------------------------------------------------------------
+SRC_EXT = {"python": {".py"}, "node": {".js", ".jsx", ".ts", ".tsx", ".mjs", ".cjs"}, "go": {".go"}, "rust": {".rs"}}
+NOISE = {"node_modules", "venv", "dist", "build", "__pycache__", "target", "vendor", "factory"}
+TEST_NAMES = {"tests", "test", "spec", "__tests__", "e2e"}
+AUTH_NAMES = {"auth", "login"}
+PAY_NAMES = {"payments", "billing"}
+PROTECTED_TOP = {"factory", "CLAUDE.md", "AGENTS.md"}
+
+
+def _tracked(root):
+    r = subprocess.run(["git", "-C", str(root), "ls-files", "-z"], capture_output=True, text=True, encoding="utf-8", errors="replace")
+    return [f for f in r.stdout.split("\0") if f] if r.returncode == 0 else []
+
+
+def _expand(pattern, tracked):
+    """Directorios rastreados que cubre un patrón de workspace (`packages/*`, `apps/web`, `./crates/*`)."""
+    pat = pattern.strip().strip("'\"")
+    while pat.startswith("./"):
+        pat = pat[2:]
+    pat = pat.rstrip("/").replace("**", "*")
+    if not pat or pat.startswith("!"):
+        return []
+    depth = len(pat.split("/"))
+    dirs = {"/".join(f.split("/")[:depth]) for f in tracked if len(f.split("/")) > depth}
+    return sorted(d for d in dirs if fnmatch.fnmatch(d, pat))
+
+
+def _workspaces(root, tracked):
+    """(directorios, avisos) de los workspaces declarados. Sin dependencias: la CI corre en Python 3.9 sin tomllib."""
+    pats, warns = [], []
+
+    def note(name, found):
+        if (root / name).is_file() and not found:
+            warns.append(f"{name}: formato de workspaces no reconocido; defínelos a mano en `surfaces`")
+
+    found = []
+    if (root / "package.json").is_file():
+        try:
+            ws = json.loads(_read(root / "package.json") or "{}").get("workspaces")
+            found = ws.get("packages", []) if isinstance(ws, dict) else ws or []
+            found = [w for w in found if isinstance(w, str)]
+        except ValueError:
+            found = []
+        pats += found
+        if (root / "package.json").is_file() and "workspaces" in _read(root / "package.json"):
+            note("package.json", found)
+    found = []
+    if (root / "pnpm-workspace.yaml").is_file():
+        inside = False
+        for line in _read(root / "pnpm-workspace.yaml").splitlines():
+            if re.match(r"^packages\s*:", line):
+                inside = True
+            elif inside and re.match(r"^\S", line):
+                inside = False
+            elif inside:
+                m = re.match(r"^\s*-\s*['\"]?([^'\"#\s]+)", line)
+                if m:
+                    found.append(m.group(1))
+        pats += found
+        note("pnpm-workspace.yaml", found)
+    found = []
+    if (root / "go.work").is_file():
+        block = False
+        for line in _read(root / "go.work").splitlines():
+            line = line.split("//")[0].strip()
+            if re.match(r"use\s*\(", line):
+                block = True
+            elif block and line.startswith(")"):
+                block = False
+            elif block and line:
+                found.append(line)
+            elif re.match(r"use\s+\S", line):
+                found.append(line.split(None, 1)[1])
+        pats += found
+        note("go.work", found)
+    found = []
+    if (root / "Cargo.toml").is_file():
+        m = re.search(r"members\s*=\s*\[(.*?)\]", _read(root / "Cargo.toml"), re.S)
+        found = re.findall(r"[\"']([^\"']+)[\"']", m.group(1)) if m else []
+        pats += found
+        if "[workspace]" in _read(root / "Cargo.toml"):
+            note("Cargo.toml", found)
+    dirs = sorted({d for p in pats for d in _expand(p, tracked)})
+    return dirs, warns
+
+
+def derive_surfaces(root, stack="unknown"):
+    """Superficies reales del repo: `app` (directorios de código), `tests`, `auth` y `payments` (solo si existe el
+    directorio, hasta profundidad 3) y un workspace por superficie. Devuelve {"surfaces", "implementers", "warnings"};
+    `implementers` da las rutas de backend-implementer y qa-test-implementer."""
+    root = Path(root)
+    tracked = _tracked(root)
+    exts = SRC_EXT.get(stack) or set().union(*SRC_EXT.values())
+    code, tests, auth, pay = set(), set(), set(), set()
+    for f in tracked:
+        parts = f.split("/")
+        top = parts[0]
+        if len(parts) < 2 or top.startswith(".") or top in NOISE:
+            continue
+        if top in TEST_NAMES:
+            tests.add(top + "/")
+            continue
+        if "." + parts[-1].rsplit(".", 1)[-1] in exts and "." in parts[-1]:
+            code.add(top + "/")
+        for i, part in enumerate(parts[:-1][:3]):
+            if part.lower() in AUTH_NAMES:
+                auth.add("/".join(parts[:i + 1]) + "/")
+            elif part.lower() in PAY_NAMES:
+                pay.add("/".join(parts[:i + 1]) + "/")
+    ws, warns = _workspaces(root, tracked)
+    surfaces = {"app": {"paths": sorted(code) or ["*"], "reviewers": ["code"]}}  # respaldo cerrado: todo el repo menos protected_paths
+    if tests:
+        surfaces["tests"] = {"paths": sorted(tests), "reviewers": ["code"]}
+    if auth:
+        surfaces["auth"] = {"paths": sorted(auth), "reviewers": ["code", "security"]}
+    if pay:
+        surfaces["payments"] = {"paths": sorted(pay), "reviewers": ["code", "security"]}
+    for d in ws:
+        surfaces.setdefault(d.replace("/", "-"), {"paths": [d + "/"], "reviewers": ["code"]})
+    backend = sorted(set(surfaces["app"]["paths"]) | auth | pay | {d + "/" for d in ws})
+    return {"surfaces": surfaces, "implementers": {"backend-implementer": backend,
+                                                    "qa-test-implementer": sorted(tests) or ["tests/"]},
+            "warnings": warns}
+
+
+def _matches(paths, tracked):
+    return any(f == p.rstrip("/") or f.startswith(p.rstrip("/") + "/") or (any(c in p for c in "*?[") and fnmatch.fnmatch(f, p))
+               for p in paths for f in tracked)
+
+
+def apply_config(cfg, d, root=None, defaults=None):
+    """Fusiona la detección sobre la config existente sin pisar lo que el dueño ya ajustó:
+    agrega `policy.autonomy` y `safety` (y las salidas de needs-human) si faltan y, si se da `root`, reemplaza solo las
+    superficies y rutas de implementadores que no coinciden con ningún archivo rastreado."""
     cfg.update(project=d["project"], mode=d["mode"], base_branch=d["base_branch"], remote=d["remote"])
-    cfg["commands"].update(bootstrap=d["bootstrap"], holdout=d["holdout"])
+    cfg.setdefault("commands", {}).update(bootstrap=d["bootstrap"], holdout=d["holdout"])
+    pol = cfg.setdefault("policy", {})
+    pol.setdefault("autonomy", "supervised")
+    if d["stack"] == "unknown":
+        pol["autonomy"] = "supervised"  # sin checks no hay base para la autonomía
+    defaults = defaults or {}
+    if "safety" not in cfg and defaults.get("safety"):
+        cfg["safety"] = copy.deepcopy(defaults["safety"])
+    want = (defaults.get("state_machine") or {}).get("transitions", {}).get("needs-human", [])
+    have = cfg.get("state_machine", {}).get("transitions", {}).get("needs-human")
+    if have is not None:
+        have.extend(t for t in want if t not in have)
+    if root is not None:
+        tracked = _tracked(root)
+        der = derive_surfaces(root, d["stack"])
+        keep = {n: sp for n, sp in cfg.get("surfaces", {}).items() if _matches(sp.get("paths", []), tracked)}
+        for n, sp in der["surfaces"].items():
+            keep.setdefault(n, sp)
+        cfg["surfaces"] = keep
+        impls = cfg.get("agents", {}).get("implementers", {})
+        for name, paths in der["implementers"].items():
+            if name in impls:
+                kept = [p for p in impls[name].get("paths", []) if _matches([p], tracked)]
+                impls[name]["paths"] = sorted(set(kept) | set(paths))
+        for name, im in impls.items():
+            if name not in der["implementers"]:
+                im["paths"] = [p for p in im.get("paths", []) if _matches([p], tracked)] or im.get("paths", [])
     return cfg
