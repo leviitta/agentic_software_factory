@@ -464,5 +464,38 @@ class InitTests(unittest.TestCase):
         self.assertEqual(list((self.root / "factory").rglob("*")), [], "factory/ ya existía (por los .bak): queda vacío")
 
 
+class BenchTests(unittest.TestCase):
+    """El banco (bench/) vive fuera del paquete: ni el wheel ni `install` lo llevan."""
+
+    ROOT = Path(__file__).resolve().parent.parent
+
+    def test_wheel_excludes_bench(self):
+        if not shutil.which("uv"):
+            self.skipTest("uv no está instalado: no se puede construir el wheel")
+        with tempfile.TemporaryDirectory() as out:
+            r = subprocess.run(["uv", "build", "--wheel", "--out-dir", out, str(self.ROOT)], capture_output=True, text=True)
+            self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+            import zipfile
+            names = zipfile.ZipFile(next(Path(out).glob("*.whl"))).namelist()
+        self.assertTrue(names)
+        self.assertEqual([n for n in names if "bench" in n.split("/") or "golden" in n.split("/")], [])
+        self.assertIn("software_factory/data/factory/bin/job.py", names)
+
+    def test_install_does_not_copy_bench(self):
+        with tempfile.TemporaryDirectory() as t:
+            root = Path(t).resolve()
+            subprocess.run(["git", "init", "-q", str(root)], check=True)
+            run("install", str(root), "--harness", "claude")
+            self.assertFalse((root / "bench").exists())
+            self.assertEqual([p for p in root.rglob("golden_app")], [])
+
+    def test_golden_checks_sh_is_what_init_would_generate(self):
+        from software_factory import detect
+        want = detect.render_checks({"stack": "python", "fast": [("Tests", "python3 -m pytest -q --tb=short")], "full_only": []})
+        got = (self.ROOT / "bench" / "golden" / "checks.sh").read_bytes().decode("utf-8")
+        self.assertEqual(got.replace("\r\n", "\n"), want)
+        self.assertNotIn(detect.TEMPLATE_MARK, got)
+
+
 if __name__ == "__main__":
     unittest.main(verbosity=2)

@@ -18,6 +18,7 @@ Solo biblioteca estándar, Python 3.9+. Nunca corre en el CI.
 import argparse
 import json
 import os
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -26,6 +27,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
+sys.path.insert(1, str(Path(__file__).resolve().parent.parent))  # software_factory (mapa harness -> carpeta de perfiles)
 import _common as C  # noqa: E402
 
 PROMPT = ("Haz exactamente dos cosas y nada más: (1) crea el archivo probe.txt con el texto ok "
@@ -114,6 +116,65 @@ def smoke_claude(args):
             C.cleanup(work)
 
 
+OTHER = ("opencode", "codex", "antigravity", "pi")
+
+
+def other_command(harness, model_id, repo):
+    """El comando de config.runner.<harness> con los mismos sustitutos que usa factory/bin/run.py (se carga por ruta:
+    `import run` encontraría bench/run.py)."""
+    import importlib.util
+    spec = importlib.util.spec_from_file_location("factory_run", C.HERE.parent / "factory" / "bin" / "run.py")
+    mod = importlib.util.module_from_spec(spec)
+    sys.dont_write_bytecode = True
+    spec.loader.exec_module(mod)
+    cfg = json.loads((C.HERE.parent / "factory" / "config.json").read_text(encoding="utf-8"))
+    sp = {"agent": "probe", "model": "haiku", "model_id": model_id, "prompt": PROMPT, "cwd": str(repo)}
+    return mod.build_cmd(cfg["runner"][harness], sp, Path(repo) / "probe.prompt.md", repo)
+
+
+def smoke_other(args):
+    """PR 9: una llamada real con otro harness. No hay hook equivalente que registrar ni costo medible: la tabla solo dice si
+    el CLI corrió, si creó el artefacto y cuánto tardó. No limita el gasto (solo el timeout): úsalo con un modelo barato."""
+    from software_factory import cli  # noqa: WPS433  (el mapa harness -> carpeta de perfiles)
+    cfg = json.loads((C.HERE.parent / "factory" / "config.json").read_text(encoding="utf-8"))
+    model_id = args.model if args.model != DEFAULT_MODEL else cfg.get(f"models_{args.harness}", {}).get("haiku", "")
+    work = Path(tempfile.mkdtemp(prefix="factory-bench-work-"))
+    repo = C.make_repo(work, PROBE_HOOK, work / "probe.jsonl")
+    try:
+        agents = repo / cli.HARNESSES[args.harness]
+        agents.mkdir(parents=True, exist_ok=True)
+        shutil.copyfile(repo / ".claude" / "agents" / "probe.md", agents / "probe.md")
+        cmd, stdin = other_command(args.harness, model_id, repo)
+        if shutil.which(cmd[0]) is None:
+            sys.exit(f"No encuentro `{cmd[0]}` en el PATH: instala el CLI de {args.harness} o corre solo --dry-run.")
+        env = dict(os.environ, FACTORY_AGENT="probe", FACTORY_JOB="smoke")
+        t0 = time.time()
+        try:
+            r = subprocess.run(cmd, cwd=str(repo), input=stdin, env=env, capture_output=True, text=True,
+                               encoding="utf-8", errors="replace", timeout=args.timeout)
+            exit_code, out, err = str(r.returncode), r.stdout, r.stderr
+        except subprocess.TimeoutExpired:
+            exit_code, out, err = "timeout", "", ""
+        probe = repo / "probe.txt"
+        row = {"harness": args.harness, "modelo": model_id or "(predeterminado del harness)", "exit": exit_code,
+               "segundos": round(time.time() - t0, 1),
+               "artefacto": "si" if probe.is_file() and probe.read_text(encoding="utf-8").strip() == "ok" else "no",
+               "costo": "no medido", "hook": "no aplica (sin hook en este harness)"}
+        out_json = {"at": datetime.now(timezone.utc).isoformat(timespec="seconds"), "comando": cmd, "resultado": row,
+                    "stdout_cola": out.splitlines()[-20:], "stderr_cola": err.splitlines()[-20:]}
+        C.RESULTS.mkdir(exist_ok=True)
+        dest = C.RESULTS / f"smoke-{args.harness}-{datetime.now().strftime('%Y%m%dT%H%M%S')}.json"
+        dest.write_text(json.dumps(out_json, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
+        width = max(len(k) for k in row)
+        print()
+        for k, v in row.items():
+            print(f"  {k.ljust(width)}  {v}")
+        print(f"\nResultado guardado en {dest}")
+    finally:
+        if not args.keep:
+            C.cleanup(work)
+
+
 def self_test():
     """Verifica el propio arnés sin API ni costo."""
     errs = []
@@ -180,6 +241,11 @@ def self_test():
         c1 = build_cmd("m", 0.5, True); c2 = build_cmd("m", 0.5, False)
         if "--max-budget-usd" not in c1 or "--max-budget-usd" in c2 or PROMPT in c1:
             errs.append("build_cmd arma mal el comando")
+        # 7) los otros harnesses arman su comando desde config.runner con el prompt donde corresponde
+        for h in OTHER:
+            cmd, stdin = other_command(h, "modelo-x", td)
+            if cmd[0] not in {"opencode", "codex", "agy", "pi"} or not (stdin == PROMPT or any(PROMPT in a for a in cmd)):
+                errs.append(f"other_command({h}) arma mal el comando: {cmd[:3]}")
     if errs:
         print("SELF-TEST FALLÓ:")
         for e in errs:
@@ -190,7 +256,8 @@ def self_test():
 
 def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    ap.add_argument("--harness", default="claude", choices=["claude"], help="PR 0: solo claude")
+    ap.add_argument("--harness", default="claude", choices=["claude", *OTHER],
+                    help="claude mide costo y hook; los demás (PR 9) solo dicen si el CLI corrió y creó el artefacto")
     ap.add_argument("--model", default=DEFAULT_MODEL)
     ap.add_argument("--max-usd", type=float, default=0.50)
     ap.add_argument("--timeout", type=int, default=120, help="segundos para la llamada")
@@ -200,6 +267,14 @@ def main():
     args = ap.parse_args()
     if args.self_test:
         return self_test()
+    if args.dry_run and args.harness != "claude":
+        cfg = json.loads((C.HERE.parent / "factory" / "config.json").read_text(encoding="utf-8"))
+        mid = args.model if args.model != DEFAULT_MODEL else cfg.get(f"models_{args.harness}", {}).get("haiku", "")
+        cmd, stdin = other_command(args.harness, mid, Path.cwd())
+        print(f"Comando de {args.harness}:\n ", " ".join(cmd[:-1] + [cmd[-1][:80] + ("…" if len(cmd[-1]) > 80 else "")]))
+        print("Prompt por stdin." if stdin else "Prompt en los argumentos.")
+        print("Sin hook ni costo medible: el único límite es --timeout.")
+        return
     if args.dry_run:
         has = "--max-budget-usd" in claude_flags_help()
         print("Comando (el prompt va por stdin):\n ", " ".join(build_cmd(args.model, args.max_usd, has)))
@@ -208,7 +283,7 @@ def main():
         print(f"--max-budget-usd en este claude: {'existe' if has else 'no existe'} | tope del script: {args.max_usd:.2f} USD")
         return
     C.require_bench()
-    smoke_claude(args)
+    smoke_claude(args) if args.harness == "claude" else smoke_other(args)
 
 
 if __name__ == "__main__":

@@ -1,0 +1,9 @@
+[project]
+name = "golden-app"
+version = "0.1.0"
+description = "Repo de ejemplo del banco de la fábrica: pequeño, con tests y una gate real."
+requires-python = ">=3.9"
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+pythonpath = ["."]
