@@ -193,13 +193,25 @@ una instalación existente conserva su `config.json` y debe agregarlo a mano). D
   en la base (el historial no es estrictamente lineal si la base se integró en la rama del job), y el checkout principal puede estar en otra
   rama: la base se mueve sin tocar su directorio de trabajo. En modo GitHub el flujo no cambia.
 
+- **Límite de uso de Claude Pro.** Con una suscripción Pro el recurso escaso son los mensajes por ventana de 5 horas, no los dólares: los topes
+  de gasto nunca saltan y tres fallos por cuota estacionaban el job con un motivo impreciso. `safety.quota_patterns` (lista de regex, vacía por
+  defecto = sin detección) describe el mensaje de límite de `claude -p`; el patrón se copia de una salida real. Si un spawn falla (exit distinto
+  de 0 o `is_error`, nunca un timeout) y su salida coincide, `run.py` llama a `factory/bin/job quota-hit <id> --output <clave>`: el intento se
+  devuelve, el job pasa a `needs-human` con `parked_kind="quota"` y `quota_reset_at` (`safety.quota_reset_hours`, 5 por defecto, es una
+  estimación) y el golpe se anota con costo medido 0 (`job summary` lo muestra como `$0.000`) para que no dispare los topes en USD.
+  `tick-all` reanuda el job solo cuando la hora pasa (antes de crear jobs nuevos) y mientras tanto no crea jobs nuevos; con `--once`, `run.py`
+  sale y el job se reanuda en la siguiente ejecución. `factory/bin/job resume <id>` lo fuerza a mano; `raise-budget` no aplica. Tras
+  `safety.quota_max_hits` golpes (3) el job pasa a `parked_kind="blocked"` para que lo vea una persona (puede ser un límite semanal o un falso
+  positivo del regex); `feedback` y `resume` reinician el contador. `job why` muestra la siguiente acción. Límites: el límite semanal de Pro no
+  se distingue del de 5 horas, y la hora de reinicio es una estimación.
 - **Jobs atascados.** *Estacionado* es esperar a una persona o a un lock; *atascado* es una etapa activa, sin `parked_reason`, sin actividad
   (transición, línea de `costs.jsonl`, inicio de la gate o spawn pedido) por más de `safety.stuck_minutes` (60). `factory/bin/job why <id>`
   imprime etapa, de qué espera y desde cuándo, los últimos tres spawns (exit, segundos, costo o "estimado"), las últimas 20 líneas del log del
   agente y la siguiente acción según `parked_kind`; `factory/bin/job status --stuck` lista los atascados. Un job que espera el lock de otro
   queda con `parked_kind="lock"`. Un error inesperado del tick escribe la traza completa en `factory/jobs/<id>/errors.log`; si la etapa no puede
   pasar a `needs-human` el job queda con `parked_kind="error"` y no se reintenta en cada tick.
-  `tick-all` devuelve `done: true` solo si no hay nada que lanzar y todo job no terminal espera a una persona (antes lo era también un job
+  `tick-all` devuelve `done: true` solo si no hay nada que lanzar y todo job no terminal espera a una persona (un job en cuota espera al reloj, no
+  a una persona: `done` es `false` y `quota_wait` es `true`; antes lo era también un job
   parado por un `parked_reason` que no necesitaba a nadie, y `run.py` terminaba dejando trabajo pendiente). Si no, `run.py` sigue y se rinde
   tras `safety.run_max_idle_sec` (7200 s) sin actividad, con código 2 y el motivo en stderr; `doctor` exige que supere
   `2 × spawn_timeout_sec + commands.gate_timeout_sec`. Los comandos de una persona (`approve`, `feedback`, `reject`, `reply`, `create`,
