@@ -1,201 +1,181 @@
-# Informe de revisión Goldfish: Implementation Readiness (ronda 1)
+# Informe de revisión Goldfish: Implementation Readiness (ronda 2, reauditoría)
 
-**Objetivo:** `docs/designs/piloto-real.md` (líneas 246..356, "Detailed Implementation Plan" hasta el final). El Technical Plan (64..201) se usó como contexto.
+**Objetivo:** `docs/designs/piloto-real.md` (líneas 249..376, "Detailed Implementation Plan" hasta el final). El Technical Plan (64..205, sección 2 en especial) se usó como contexto. Este informe sustituye al de la ronda 1.
 
-**Veredicto:** no listo para implementar tal como está. 2 Blockers, 9 Majors, 12 Nits. La estructura por fases y la lista de archivos son buenas, y casi todas las citas de código (`make_spawn` 1223-1230, `_require_budget_park` 1795, `NEXT_ACTION` 1904, `waits_for_human` 316, `launch` 92-137, bloque `safety` 316 de config.json, etc.) se verificaron correctas. Los problemas son huecos donde el implementador tendría que decidir, más una interacción con el presupuesto.
+**Veredicto:** casi listo, pero no todavía. Los 2 Blockers de la ronda 1 quedan resueltos. Aparece 1 Blocker nuevo (una afirmación falsa sobre `job status --stuck`) y 7 Majors, dos de ellos con riesgo de espera infinita o pérdida de intentos tras un `feedback`.
 
 Decisiones del autor respetadas (no se reabren): dos pasadas por issue, dos copias por issue, tope `quota_hits` con auto-reanudación en tick-all, sin regex en el PR, diseño en español.
 
 ## Estado de los revisores
 
-| Revisor | Estado | Hallazgos |
+| Revisor | Estado | Hallazgos (antes de deduplicar) |
 | --- | --- | --- |
-| `egm-implementation-readiness` (prefijo `ir`) | completed | 2 Blockers, 5 Majors, 8 Nits |
-| `egm-codebase-details` (prefijo `cd`) | completed | 0 Blockers, 8 Majors, 7 Nits |
-| `egm-style` (prefijo `st`) | completed | 0 Blockers, 3 Majors, 7 Nits |
+| `egm-implementation-readiness` (prefijo `ir`) | completed | 0 Blockers, 2 Majors, 5 Nits |
+| `egm-codebase-details` (prefijo `cd`) | completed | 1 Blocker, 2 Majors, 6 Nits |
+| `egm-style` (prefijo `st`) | completed | 0 Blockers, 4 Majors, 8 Nits |
 
-Ningún revisor falló ni quedó "not run". Los hallazgos duplicados se fusionaron; el id principal es el del primer revisor que lo reportó y los demás ids van en "También reportado por".
+Ningún revisor falló ni quedó "not run". Conteo tras deduplicar: **Blocker 1, Major 7, Nit 11**.
 
-Conteo tras deduplicar: **Blocker 2, Major 9, Nit 12**.
+## Estado de los Blockers y Majors de la ronda 1
+
+| Hallazgo de la ronda 1 | Estado | Nota |
+| --- | --- | --- |
+| Blocker 1: `quota-hit` en spawns paralelos | **Resuelto** | Líneas 150, 278, 310. Queda la salvedad de Major 1 de esta ronda (`parked_kind` desfasado). |
+| Blocker 2: orden y errores de `cmd_tick_all` | **Resuelto** | Líneas 287-290; orden correcto frente a `job.py:1684-1717`. Quedan residuos en Major 2 y Nit 2. |
+| Major 1: USD de un spawn de cuota | Resuelto | `usd: 0.0`, sin `append_spend`, test con `per_job_usd: 2` (269, 311). Orden respecto de `quota-hit` en Nit 4. |
+| Major 2: "spawn en vuelo" | **Parcial** | Predicado exacto (277), pero falla tras `feedback` (Major 1). |
+| Major 3: reinicio de `quota_hits` | Resuelto | Línea 285. |
+| Major 4: `_resume_parked` / `cmd_resume` | **Parcial** | Se reabre como Major 3 (test existente de `resume`). |
+| Major 5: detalles de `launch()` | Resuelto en lo esencial | Quedan detalles en Nit 4. |
+| Major 6: `--output` y registro | Resuelto | Línea 292, verificada contra `job.py:2335`, 2346, 2363. |
+| Major 7: infraestructura de tests | Resuelto casi todo | Detalles en Nit 5. |
+| Major 8: huecos de cobertura | Parcial | El test de `status --stuck` no puede pasar (Blocker 1). |
+| Major 9: archivo 8 "Create" | Resuelto | Ahora "Modify" (338-341). |
+
+Consistencia entre la sección 2 y los archivos 1-7: los tres revisores verificaron tope, `blocked`, reinicio de `quota_hits`, spawn paralelo, `usd: 0.0`, reanudación automática, `done` y `quota_wait`, y no hallaron contradicción en esos puntos. Sí hay deriva textual en tres puntos (Major 4).
 
 ## Hallazgos priorizados (Blockers -> Major -> Nits)
 
 ### Blocker
 
-#### Blocker 1. `quota-hit` pierde intentos cuando una etapa lanza varios spawns en paralelo - Severity: Blocker
-* **Id:** `ir-1-1` (también: `cd-1-2`)
-* **Reviewer Lens:** `egm-implementation-readiness`, `egm-codebase-details`
-* **Affected Scope:** líneas 263-264, 272 (y lista de tests 290-300)
-* **Discrepancy Description:** la etapa `review` emite un spawn por revisor (job.py:1486) y `run.py` los lanza en hilos concurrentes. Cada hilo llama a `quota-hit` para el mismo job. La primera llamada estaciona el job; la segunda encuentra un job ya estacionado y, según el plan, lanza `Refused`. Su `spawns[key]` queda incrementado y nunca se devuelve el intento, así que el job deriva hacia "no produjo contrato válido", justo el fallo que el plan quiere evitar. El plan tampoco dice qué hace `launch()` si `quota-hit` sale con código distinto de cero. Ningún test cubre dos spawns simultáneos.
-* **Rationale & Recommendation:** definir `quota-hit` sobre un job ya en `parked_kind="quota"` (con `parked_from` en una etapa con spawns): solo decrementa `spawns[key]`, no re-estaciona ni incrementa `quota_hits`. Rechazar solo los demás estados. Indicar qué hace `launch()` ante un código de salida no cero. Añadir un test con dos spawns de revisor en la misma etapa `review`.
-
-#### Blocker 2. Orden y manejo de errores de `cmd_tick_all` sin especificar - Severity: Blocker
-* **Id:** `ir-1-2` (también: `cd-1-4`, `cd-1-5`)
-* **Reviewer Lens:** `egm-implementation-readiness`, `egm-codebase-details`
-* **Affected Scope:** línea 275 (y 153); código en job.py:1678-1719, `waits_for_human` 316-325
-* **Discrepancy Description:** el plan enumera tres comportamientos (reanudar jobs cuya hora pasó, no crear jobs nuevos mientras uno espera, añadir `quota_wait` al JSON) pero no dice dónde van en `cmd_tick_all`.
-  * Un job `needs-human` no ocupa slot. Con `concurrency: 1`, el bucle `while free_slot() is not None` (job.py:1684) arrancaría un job en cola. El reanudado debe ejecutarse antes de ese bucle y la guardia "no crear mientras haya un job de cuota" debe ir dentro o alrededor de su condición. El `continue` de needs-human en 1701 hace que reanudar ahí sea tarde.
-  * `alloc_slot` lanza `NoSlot` (subclase de `Refused`, job.py:42). Sin `try/except`, aborta todo `tick-all`. El plan dice "si no hay slot, lo deja" pero no exige el manejo.
-  * `waits_for_human`: su primera comprobación (`stage in ("needs-human","needs-info")`) devuelve True para un job de cuota. Un `False` para `quota` colocado después es código muerto; debe ir al principio de la función.
-  * No se dice cómo se parsea `quota_reset_at`; ya existe `safety.parse_at`.
-* **Rationale & Recommendation:** escribir en los pasos: (1) reanudación antes del bucle de creación, (2) guardia de creación, (3) `try/except Refused/NoSlot` que deja el job estacionado para el siguiente tick, (4) `if job.get("parked_kind") == "quota": return False` al inicio de `waits_for_human`, (5) usar `safety.parse_at`. El test del job en cola (línea 298) necesita el mismo orden. Aclarar que `quota_wait` es true mientras exista un job de cuota, incluso si su hora ya pasó pero no tuvo slot (afecta a `done`).
+#### Blocker 1. `job status --stuck` no lista ni explica jobs estacionados por cuota; el test no puede pasar - Severity: Blocker
+* **Id:** `cd-2-1`
+* **Reviewer Lens:** `egm-codebase-details`
+* **Affected Scope:** líneas 159, 293, 322; `job.py:311-313`, 1965-1966, 1978-1987
+* **Discrepancy Description:** el plan afirma que `job why` y `job status --stuck` muestran `NEXT_ACTION["quota"]` y exige un test. En el código, `cmd_status --stuck` lista solo `is_stuck(j)`, que exige `running(job)` y ausencia de `parked_reason`; un job en `needs-human` por cuota no cumple ninguna. Además `--stuck` imprime solo id, etapa y minutos, nunca `NEXT_ACTION`. Solo `job why` lo lee. Un job en cuota es una espera, no un atasco, así que el test de la línea 322 fallaría.
+* **Rationale & Recommendation:** quitar `status --stuck` de las líneas 159, 293 y 322 (y del README, archivo 6, si se menciona), o declararlo como cambio explícito en `cmd_status`. Dejar solo `job why`.
 
 ### Major
 
-#### Major 1. El spawn de cuota cuenta USD estimado y puede disparar el tope por job antes de `quota_max_hits` - Severity: Major
-* **Id:** `cd-1-1` (parte de `ir` Major 3)
+#### Major 1. `parked_kind` queda desfasado tras `feedback` y rompe el predicado de "spawn en vuelo" y los de "job en quota" - Severity: Major
+* **Id:** `cd-2-3` (también: `ir-2-1`)
 * **Reviewer Lens:** `egm-codebase-details`, `egm-implementation-readiness`
-* **Affected Scope:** líneas 263-264, 272 (y `per_job_usd: 2` en línea 126); run.py:118-134, job.py:1185
-* **Discrepancy Description:** `launch()` registra todo spawn sin `total_cost_usd` parseable como `unmeasured_usd_per_spawn` (1.0, `estimated: true`) en `costs.jsonl` y `spend.jsonl`. `spend_report` suma todo `usd` numérico. El plan solo añade `"quota": true` "para que no cuente como fallo en los resúmenes", pero nada lee esa marca: `cmd_summary` (job.py:1993-2020) no cuenta fallos. Con `per_job_usd: 2`, dos golpes suman ~2 USD y `budget_check` estaciona el job como `budget` antes del tercer golpe, saltándose `quota_max_hits` y el kind `quota`.
-* **Rationale & Recommendation:** fijar los valores de `usd`/`estimated` de una línea de cuota (por ejemplo `usd: 0.0`, `estimated: false`) o no llamar a `append_spend`. Quitar o justificar la marca `"quota": true` indicando quién la consume. Añadir un test: dos golpes con `per_job_usd: 2` no producen `parked_kind="budget"`. Indicar si `quota-hit` se ejecuta antes o después de escribir los ledgers.
+* **Affected Scope:** líneas 155, 277, 285, 288-290, 312; `job.py:1747-1769`, 1411, 1818, 2071
+* **Discrepancy Description:** `cmd_feedback` limpia `parked_reason` pero no `parked_kind`. Un job que vuelve a `build` tras `feedback` (por ejemplo desde `blocked` por el tope de cuota, que es la salida prevista) conserva `parked_kind` viejo. El predicado de la línea 277 exige "`parked_kind` no establecido", así que `quota-hit` rechaza con `Refused` un golpe real, no devuelve el intento y reintroduce el fallo del Blocker 1 de la ronda 1. Los tres puntos de "job en quota" (288-289) tampoco exigen `stage == "needs-human"`: un job en `quota` que recibe `feedback` queda en `build` con `parked_kind="quota"`; el paso 1 intenta reanudarlo (transición ilegal capturada), `quota_wait` queda en true y no se crean jobs nuevos.
+* **Rationale & Recommendation:** elegir y documentar: (a) `cmd_feedback` limpia `parked_kind` y `quota_reset_at`, o (b) el predicado de spawn en vuelo usa solo etapa más `key in spawns`. Calificar todos los "en quota" como `stage == "needs-human" and parked_kind == "quota"`. Añadir un test: golpe de cuota después de `feedback` sobre un job `blocked`.
 
-#### Major 2. "Spawn en vuelo" no está definido - Severity: Major
-* **Id:** `ir-1-3` (también: `cd-1-3`, `st-1-2`)
-* **Reviewer Lens:** `egm-implementation-readiness`, `egm-codebase-details`, `egm-style`
-* **Affected Scope:** línea 272 y test en 294
-* **Discrepancy Description:** no existe un marcador de spawn en vuelo en `job.json`; `spawn_requested_at` nunca se limpia. La condición de rechazo no es verificable y el test (294) usa otra redacción ("otra etapa o con otro `parked_kind`").
-* **Rationale & Recommendation:** dar el predicado exacto, por ejemplo `stage in {"intake","spec","build","review","approve"}`, `parked_kind` no establecido y `key in job["spawns"]`. Decir qué pasa si `key` no está en `spawns`. `merging` y `gate` no lanzan spawns de agente: rechazar. Usar la misma redacción en el test.
-
-#### Major 3. Sin regla de reinicio para `quota_hits` - Severity: Major
-* **Id:** `ir-1-4`
-* **Reviewer Lens:** `egm-implementation-readiness`
-* **Affected Scope:** líneas 147, 272, 291
-* **Discrepancy Description:** nada limpia el contador en un spawn exitoso, en `feedback` ni en `resume` manual. En un piloto de varios días, un job que cruza tres ventanas de 5 horas legítimas termina `blocked`. Tras un `feedback` sobre un job `blocked` el contador sigue en el tope y el siguiente golpe lo bloquea de inmediato.
-* **Rationale & Recommendation:** decidir y documentar: reiniciar en `cmd_feedback` y `cmd_resume`, o contar solo golpes consecutivos y reiniciar cuando un spawn termina bien. Añadir un test de la regla elegida. Indicar el valor por defecto `job.get("quota_hits", 0)` para jobs existentes (`cd-1-11`).
-
-#### Major 4. Extracción de `_resume_parked` y comportamiento de `cmd_resume` ambiguos - Severity: Major
-* **Id:** `ir-1-5` (también: `cd-1-10`, `cd-1-11`)
+#### Major 2. Reanudación automática que nunca avanza deja a `run.py` esperando sin fin - Severity: Major
+* **Id:** `ir-2-2` (también: `cd-2-7`, `ir-2-5`)
 * **Reviewer Lens:** `egm-implementation-readiness`, `egm-codebase-details`
-* **Affected Scope:** línea 274 (y 273); job.py:1808, 1825-1848
-* **Discrepancy Description:** hoy `_resume_after_budget` mezcla la comprobación de `spend_report`, `alloc_slot`, limpieza de `parked_*`, `transition` y retiro de etiqueta. El plan no dice que `_resume_after_budget` conserva su chequeo y luego delega, ni que `cmd_resume` debe omitir el chequeo de gasto para `quota`, ni qué hace con `now < quota_reset_at` (diseño línea 150: avisar y continuar). `_resume_parked` debe limpiar `quota_reset_at` y el plan debe decir si `quota_hits` se conserva o se reinicia. El mensaje de error "nombra los kinds" no tiene redacción exacta; el test de la línea 784 aserta "solo aplica a jobs estacionados por presupuesto" para `("budget",)`. `raise-budget` debe seguir devolviendo ese texto.
-* **Rationale & Recommendation:** especificar los cuatro puntos y la redacción exacta del error, y añadir una aserción propia para el caso `quota` (línea 299).
+* **Affected Scope:** líneas 156, 158, 270, 287-289; `job.py:1680`
+* **Discrepancy Description:** `quota_wait` reinicia `last_progress` mientras exista un job en `quota`, así que `run_max_idle_sec` ya no protege. Dos casos dejan al job sin reanudar y a `run.py` en bucle: `quota_reset_at` ausente o ilegible (`parse_at` devuelve None; el plan no dice qué hacer), y un `Refused` distinto de `NoSlot` (falta `parked_from`, transición `needs-human -> dest` ausente en una instalación vieja, worktree borrado). El plan solo dice "queda estacionado" y no escribe nada en `log`. Tampoco dice de dónde sale `dest` para `_resume_parked` ni que el paso 1 corre dentro de `factory_lock(name="tick-all")`.
+* **Rationale & Recommendation:** decidir: `quota_reset_at` ilegible = "hora ya pasada" o estaciona como `blocked`; un `Refused` no transitorio escribe una línea en `log` y tiene tope de reintentos o se justifica que no hace falta; `dest` sale de `_require_park(job, ("quota",))` dentro del mismo `try/except Refused`. Añadir un test de reanudación con `Refused`.
 
-#### Major 5. Detalles de detección en `launch()` dejados al implementador - Severity: Major
-* **Id:** `ir-1-6`
-* **Reviewer Lens:** `egm-implementation-readiness`
-* **Affected Scope:** líneas 263-264
-* **Discrepancy Description:** faltan `re.search` o `re.match`, flags (insensible a mayúsculas para "usage limit"), si se evalúan `out` y `err` por separado o unidos, dónde se guarda el "aviso una vez" por regex mal formada (conjunto a nivel de módulo, seguro entre hilos; `_WRITE` existe), el `cwd=root` y el ejecutable de Python del subproceso (igualar a `tick_all`). Además `launch()` es el objetivo de un `threading.Thread` (run.py:184), así que su valor de retorno "marca de cuota" nunca se lee (`cd-1-9`).
-* **Rationale & Recommendation:** fijar cada punto y dejar `launch()` como efecto lateral, sin valor de retorno.
-
-#### Major 6. Parseo de `--output` y registro del comando citados en el lugar equivocado - Severity: Major
-* **Id:** `cd-1-6`
+#### Major 3. El test existente de `resume` falla si el mensaje de error cambia - Severity: Major
+* **Id:** `cd-2-2`
 * **Reviewer Lens:** `egm-codebase-details`
-* **Affected Scope:** línea 277; job.py:2300-2366
-* **Discrepancy Description:** el plan cita job.py:2342-2366, pero la lista blanca de opciones está en 2335 (`("--file","--risk","--surfaces","--scope","--check")`), fuera de ese rango. Sin `--output` ahí, `parse_args` lo trata como posicional y `args["output"]` no existe.
-* **Rationale & Recommendation:** nombrar las ediciones: añadir `--output` a la tupla de 2335, `quota-hit` a la tupla de "requiere posicional" (2346) y a `COMMANDS` (2363), una línea en USAGE (2300-2317), y que `quota-hit` salga con 1 sin `--output`.
+* **Affected Scope:** líneas 281, 316-317; `test_factory.py:779-785`
+* **Discrepancy Description:** el plan dice que con `kinds == ("budget",)` el mensaje no cambia. Pero `test_raise_and_resume_refuse_jobs_not_parked_by_budget` itera sobre `raise-budget` y también sobre `resume`, y exige "solo aplica a jobs estacionados por presupuesto" en ambos. Con `cmd_resume` pasando `("budget","quota")` el mensaje "nombra los kinds aceptados" y esa mitad del test falla.
+* **Rationale & Recommendation:** fijar la redacción del mensaje con varios kinds para que conserve el prefijo exacto, o listar ese test como modificado con el texto nuevo.
 
-#### Major 7. El plan de tests omite la infraestructura nueva - Severity: Major
-* **Id:** `cd-1-7` (también: `ir` Major 4)
-* **Reviewer Lens:** `egm-codebase-details`, `egm-implementation-readiness`
-* **Affected Scope:** líneas 286-301 (en particular 292, 296-298)
-* **Discrepancy Description:**
-  * `FAKE_AGENT` (test_factory.py:561) no tiene modo de cuota; hace falta un `FAKE_MODE` que salga distinto de cero e imprima el texto de límite.
-  * `make_config` (82-112) elimina `safety`: cada test debe pasar `cfg_over={"safety": {...}}`, como `BudgetTests.make` (692).
-  * `make_config` deja `runner` como la plantilla real de claude; el test de `run.py --once` (296) debe sobrescribir `cfg_over["runner"]`, o lanzará `claude` real.
-  * `RunLaunchTests.launch` (612) usa un directorio temporal sin repo de factory, así que `job.py quota-hit` fallaría ahí. Los tests con job real van en una clase basada en `Factory`. No se dice en qué clase va cada test ni dónde colocar la nueva (después de `BudgetTests`, o compartir su `make()`).
-  * El test de "hora pasada" (297) necesita fijar `quota_reset_at` (`edit_job` o `quota_reset_hours: 0`). "Dos golpes seguidos" (292) necesita un `resume` entre golpes.
-* **Rationale & Recommendation:** listar estos cambios con el mismo detalle que el código de producción.
+#### Major 4. Sección 2 y archivos 2-3 repiten las reglas y ya divergen - Severity: Major
+* **Id:** `st-2-1`
+* **Reviewer Lens:** `egm-style`
+* **Affected Scope:** líneas 144-160 vs 266-293
+* **Discrepancy Description:** las mismas reglas aparecen dos veces (spawn paralelo 150/278, reinicio de `quota_hits` 151/285, costo cero 152/269, consecuencias de `tick-all` 154-158/286-289, `run.py` 160/270) y ya difieren: la 159 dice "ejecuta `job resume {id}`" (implica paso manual) mientras la 291 y el diagrama (106) dicen que `tick-all` reanuda solo; la 155 bloquea jobs nuevos "mientras la hora no pasó" y la 288 "mientras quede algún job en quota"; la 158 y la 289 difieren en `quota_wait` cuando la hora pasó sin slot.
+* **Rationale & Recommendation:** dejar el comportamiento en la sección 2 y reducir los archivos 2-3 a la lista de ediciones (función, cambio, predicado exacto). Si se mantiene la duplicación, alinear 159 con 291 y 155 con 288.
 
-#### Major 8. Huecos de cobertura en la lista de tests - Severity: Major
-* **Id:** `cd-1-8` (también: `st-1-3`, `st-1-10` parcial)
-* **Reviewer Lens:** `egm-codebase-details`, `egm-style`
-* **Affected Scope:** líneas 278, 289-300, 306, 347
-* **Discrepancy Description:** (a) ningún test cubre golpe, auto-reanudación y nuevo golpe acumulando `quota_hits` (tercer golpe a `blocked`), que es el propósito del tope. (b) La línea 278 afirma que `job why` y `job status --stuck` ya leen `parked_kind` y `NEXT_ACTION` y a la vez pide "verificar"; ningún test lo comprueba, pese a que la línea 347 exige un test por rama nueva. (c) El test de la línea 296 cubre el estacionado con `--once` pero no la reanudación en la siguiente ejecución (línea 306).
-* **Rationale & Recommendation:** añadir esos tres tests y reescribir la línea 278 como "según job.py:1904 leen ...; el test del archivo 5 lo comprueba".
+#### Major 5. Los archivos 8-10 no dicen a qué repo pertenecen ni cuándo se mergean - Severity: Major
+* **Id:** `st-2-2`
+* **Reviewer Lens:** `egm-style`
+* **Affected Scope:** líneas 251, 201, 336-361
+* **Discrepancy Description:** la 251 reparte "dos entregas con sha distinto" (PR de cuota y piloto 8-12), pero 8-10 viven en el repo de la fábrica (201) y 11-12 en ProyectoIS. El encabezado `#### Piloto` mezcla dos repos y no dice si 8-10 van en el PR de cuota o en otro posterior.
+* **Rationale & Recommendation:** nombrar el repo en cada archivo 8-12 y decir en qué entrega se mergean 8-10.
 
-#### Major 9. Archivo 8 etiquetado "Create" para un archivo que ya existe - Severity: Major
-* **Id:** `st-1-1` (también: nit de `ir`)
-* **Reviewer Lens:** `egm-style`, `egm-implementation-readiness`
-* **Affected Scope:** líneas 317-320
-* **Discrepancy Description:** `docs/designs/piloto-real.md` está versionado y modificado. Quien siga el plan al pie de la letra intentaría crear un archivo existente. Cambia solo la línea de estado `Proposed` a `Approved`.
-* **Rationale & Recommendation:** cambiar a "Modify" y nombrar el único cambio, o eliminar el ítem.
+#### Major 6. Los entregables de cierre (G8) no tienen archivo en el plan - Severity: Major
+* **Id:** `st-2-3`
+* **Reviewer Lens:** `egm-style`
+* **Affected Scope:** líneas 177, 184 vs 336-361
+* **Discrepancy Description:** la Fase 3 exige tabla por issue, checklist de salida y registro de la decisión en `docs/piloto/`, pero los archivos 9-10 cubren solo el README y `fila.md`.
+* **Rationale & Recommendation:** añadir un archivo (por ejemplo `docs/piloto/cierre.md`, Create) o decir que vive en `docs/piloto/README.md`.
+
+#### Major 7. Rutas y conteos inconsistentes en los archivos 10 y 12 - Severity: Major
+* **Id:** `st-2-4`
+* **Reviewer Lens:** `egm-style`
+* **Affected Scope:** líneas 348-350, 360, 32, 61-62, 179
+* **Discrepancy Description:** `docs/piloto/<issue>/fila.md` es "un archivo por issue y por modo", pero ambos modos resuelven a la misma ruta y la fila de calibración no tiene ruta. El archivo 12 dice "3-5 issues", pero la mezcla listada es de 4 a 5 y el caso de control no cuenta como terminado (39); la línea 61 ("6-10 corridas") debe coincidir.
+* **Rationale & Recommendation:** usar `<issue>/<modo>.md` (o `<issue>-<modo>.md`) y nombrar la ruta de calibración. Decir "4-5 issues, de los cuales 3-4 cuentan" o equivalente y alinear 32, 61, 62, 179.
 
 ### Nit
 
-#### Nit 1. Archivos 9-12: rutas no relativas al repositorio - Severity: Nit
-* **Id:** `ir-1-7` (también: `cd-1-12`)
-* **Reviewer Lens:** `egm-implementation-readiness`, `egm-codebase-details`
-* **Affected Scope:** líneas 322-340
-* **Discrepancy Description:** los archivos 11 y 12 viven en otro repo y rama; el 10 es un glob de directorio (`docs/piloto/<issue>/`).
-* **Rationale & Recommendation:** nombrar rutas fijas (`docs/piloto/README.md`, `docs/piloto/<issue>/fila.md`) o justificar el glob como salida generada. Para el 11, listar las rutas que produce `install` o apuntar a su manifiesto.
-
-#### Nit 2. `safety.get(CFG)` puede ser `None` - Severity: Nit
-* **Id:** `ir-1-8`
+#### Nit 1. Texto de `park_human(kind="blocked")` - Severity: Nit
+* **Id:** `ir-2-3`
 * **Reviewer Lens:** `egm-implementation-readiness`
-* **Affected Scope:** línea 272; job.py:288
-* **Discrepancy Description:** sin bloque `safety`, `quota-hit` manual sobre una config antigua se rompe.
-* **Rationale & Recommendation:** usar `(safety.get(CFG) or safety.DEFAULTS)` como `stuck_minutes()`.
+* **Affected Scope:** líneas 147, 280, 291
+* **Discrepancy Description:** el motivo descrito dice "`tick-all` lo reanuda solo", falso para el caso `blocked`.
+* **Rationale & Recommendation:** fijar un texto distinto para el tope: tope alcanzado, `job feedback` o `job reject`, posible falso positivo del regex (`NEXT_ACTION["blocked"]` ya existe, `job.py:1912`).
 
-#### Nit 3. `park_human` publica comentario y etiqueta en GitHub en cada golpe - Severity: Nit
-* **Id:** `ir-1-9`
-* **Reviewer Lens:** `egm-implementation-readiness`
-* **Affected Scope:** línea 272; job.py:1274-1276
-* **Discrepancy Description:** para una espera por reloj, el comentario "Responde con /factory feedback..." y la etiqueta `needs_human` son ruido engañoso.
-* **Rationale & Recommendation:** decir si se acepta o se suprime para `kind="quota"`.
+#### Nit 2. Cálculo, formato y guardado de `quota_reset_at` - Severity: Nit
+* **Id:** `ir-2-4` (también: `cd-2-8`, `st-2-9`)
+* **Reviewer Lens:** `egm-implementation-readiness`, `egm-codebase-details`, `egm-style`
+* **Affected Scope:** líneas 280, 287, 307; `job.py:58`, 1271
+* **Discrepancy Description:** el motivo incluye la hora de reinicio, pero `parked_at` lo asigna `park_human` internamente. No se dice el formato (el de `now()`), que "ya pasó" es `reset_at <= ahora` (relevante con `quota_reset_hours: 0`), ni que hay que volver a llamar a `save_job` tras fijar `quota_reset_at` y `quota_hits`; la rama paralela tampoco dice que guarda el job.
+* **Rationale & Recommendation:** calcular la hora con `now()` antes de `park_human`, usarla para `quota_reset_at`, indicar el formato, la comparación y los `save_job`.
 
-#### Nit 4. Deriva de números de línea en README y tests - Severity: Nit
-* **Id:** `cd-1-13` (también: `cd-1-15`, `ir-1-10`, `st-1-7`)
+#### Nit 3. `cmd_resume` no dice qué imprime ni qué devuelve `_resume_parked` - Severity: Nit
+* **Id:** `cd-2-4`
+* **Reviewer Lens:** `egm-codebase-details`
+* **Affected Scope:** líneas 284, 291
+* **Discrepancy Description:** hoy `cmd_resume` imprime la línea de `transition` que devuelve `_resume_after_budget`; `_resume_parked` se describe sin valor de retorno y el aviso de "hora no pasó" no dice dónde sale.
+* **Rationale & Recommendation:** indicar que `_resume_parked` devuelve la línea de `transition` y que el aviso va a stdout antes de reanudar.
+
+#### Nit 4. `launch()`: orden, `_WRITE`, `sf` None y timeout - Severity: Nit
+* **Id:** `cd-2-5` (también: `ir-2-6`, `st-2-12`)
 * **Reviewer Lens:** `egm-codebase-details`, `egm-implementation-readiness`, `egm-style`
-* **Affected Scope:** líneas 273, 289, 306
-* **Discrepancy Description:** README 155-157/199-201 está en ~153-158/197-199; `test_factory.py:746` es `test_raise_budget_...` (las pruebas de presupuesto empiezan ~679); las citas `job.py:1835`/`1848` derivarán. El párrafo `done` del README (202-204) también necesita una línea ("un job de cuota no espera a una persona") y no está listado. El README debe decir que los estacionados por cuota nunca suben los topes USD.
-* **Rationale & Recommendation:** anclar por nombre de sección ("topes de gasto", "Jobs atascados") y listar el párrafo `done`.
+* **Affected Scope:** líneas 93, 158, 267-270; `run.py:31`, 126-134
+* **Discrepancy Description:** `_WRITE` es un `threading.Lock` no reentrante: guardar el conjunto de avisos dentro del bloque de ledger daría deadlock, y llamar a `quota-hit` (que toma `factory_lock`) bajo `_WRITE` bloquea a los demás hilos. `is_error` sale del JSON parseado; un `code == "timeout"` también cumple "exit distinto de 0". Con `safety.get(cfg)` en None no hay patrones. No se dice cómo lee `run.py` `safety.*`.
+* **Rationale & Recommendation:** fijar el orden: evaluar patrones y avisos fuera de `_WRITE`, escribir primero `costs.jsonl`, llamar a `quota-hit` al final y fuera de `_WRITE`. Declarar si un timeout puede disparar `quota-hit` y que sin bloque `safety` no hay detección. Nombrar la llamada que lee `safety`.
 
-#### Nit 5. Verificación del instalador y baseline del selftest sin comando - Severity: Nit
-* **Id:** `cd-1-14` (también: `ir-1-11`)
+#### Nit 5. Detalles de infraestructura y redacción de los tests - Severity: Nit
+* **Id:** `cd-2-6` (también: `ir-2-7`, `st-2-7`)
+* **Reviewer Lens:** `egm-codebase-details`, `egm-implementation-readiness`, `egm-style`
+* **Affected Scope:** líneas 304-307, 314-316; `test_factory.py:115`, 679, 1098
+* **Discrepancy Description:** `Factory` es un ayudante, no una clase de test; hay que decir "un `unittest.TestCase` que instancia `Factory`, como `BudgetTests`". `edit_job` vive en `StuckTests` (1098), después de `BudgetTests`: se copia o se usa `quota_reset_hours: 0`. `make_config` fija `concurrency: 2`: los tests de cola con un slot necesitan `cfg_over={"concurrency": 1}`. `FAKE_MODE` no fija nombre, texto ni stdout/stderr, y debe coincidir con el patrón; el test de `--once` necesita el patrón en `cfg_over["safety"]` y el `runner` con `{prompt_file}`. La línea 316 ("`resume` y `quota-hit` rechazan ... sin `--output`") es incorrecta para `resume` y ambigua con `parked_kind` (`quota-hit` acepta `quota` y `blocked`); la 314 repite 309 y 312.
+* **Rationale & Recommendation:** corregir cada punto, separar la 316 en un test por comando nombrando los kinds aceptados y fusionar o quitar la 314.
+
+#### Nit 6. Frases de alcance más cortas que el cambio real, README y SKILL - Severity: Nit
+* **Id:** `cd-2-9` (también: `ir-2-7`)
 * **Reviewer Lens:** `egm-codebase-details`, `egm-implementation-readiness`
-* **Affected Scope:** líneas 345, 348-352
-* **Discrepancy Description:** las claves nuevas de `config.json` podrían afectar un test de fusión del instalador; "selftest igual que antes" no nombra el comando base ni la salida esperada.
-* **Rationale & Recommendation:** verificar con `grep safety tests/test_installer.py` o decir que la fusión está cubierta; añadir una frase con el comando y la salida esperada.
+* **Affected Scope:** líneas 66, 160, 188, 327, 332; `SKILL.md:19`
+* **Discrepancy Description:** las líneas 66, 160 y 188 dicen que solo cambian `tick-all`, `resume` y `waits_for_human()`, pero también cambian `cmd_feedback`, `raise-budget` (por `_require_park`), `NEXT_ACTION` y el comando nuevo. La línea de costos de un golpe (`usd: 0.0`, `measured: false`) aparece en `cmd_summary` como "costo medido $0.000", y el README promete "nunca como $0" solo para no medidos. El bucle de `SKILL.md:19` ("hasta `out.done`") no menciona `quota_wait`.
+* **Rationale & Recommendation:** alinear las frases con el archivo 3, añadir una frase al README (archivo 6) sobre el costo de un golpe y una al archivo 7 sobre `quota_wait`.
 
-#### Nit 6. Archivos sin seguimiento en la frontera del commit - Severity: Nit
-* **Id:** `ir-1-12`
-* **Reviewer Lens:** `egm-implementation-readiness`
-* **Affected Scope:** líneas 248-340
-* **Discrepancy Description:** `design_draft.md` y `concepts_brief_piloto.md` existen sin seguimiento en el worktree.
-* **Rationale & Recommendation:** confirmar que no forman parte de la lista permitida del commit.
-
-#### Nit 7. `_resume_after_budget` y `_resume_parked` sin descripción - Severity: Nit
-* **Id:** `st-1-8`
+#### Nit 7. Orden del tag `piloto-base` y la instalación de la fábrica - Severity: Nit
+* **Id:** `st-2-5`
 * **Reviewer Lens:** `egm-style`
-* **Affected Scope:** línea 274
-* **Discrepancy Description:** "como `_resume_after_budget`" nombra una función que no aparece en otro lugar del documento.
-* **Rationale & Recommendation:** añadir una cláusula descriptiva o cita (ver Major 4).
+* **Affected Scope:** líneas 165, 174, 176, 353-356
+* **Discrepancy Description:** la Fase 0 crea `piloto/base` y el tag antes de instalar la fábrica y editar la config. Si el tag precede al commit de instalación, las ramas de cada pasada no tienen `factory/`, `config.json`, `checks.sh` ni `backlog.md`. El archivo 11 no dice dónde se commitean.
+* **Rationale & Recommendation:** fijar el tag después del commit de instalación, o decir qué lleva la config a cada rama de pasada.
 
-#### Nit 8. Línea 273 demasiado cargada - Severity: Nit
-* **Id:** `st-1-7`
+#### Nit 8. Etiqueta y redacción del archivo 11 - Severity: Nit
+* **Id:** `st-2-6`
 * **Reviewer Lens:** `egm-style`
-* **Affected Scope:** línea 273
-* **Discrepancy Description:** mezcla la regla, los dos usos (`("budget",)` y `("budget","quota")`) y la exclusión de `raise-budget`.
-* **Rationale & Recommendation:** separar en regla, dos sitios de llamada y la exclusión.
+* **Affected Scope:** líneas 115, 353, 356
+* **Discrepancy Description:** "(Create/Modify)" cubre cinco elementos distintos; la 115 dice "con `init --write`" y la 356 "`install` más `init --write`".
+* **Rationale & Recommendation:** separar (Create para `backlog.md`, Modify para `config.json` y `checks.sh`) y usar una sola redacción.
 
-#### Nit 9. Texto repetido o vago en archivos 1-2 - Severity: Nit
-* **Id:** `st-1-4` (también: `st-1-5`, `st-1-6`)
+#### Nit 9. Justificaciones y lista mal etiquetada en archivo 2 y sección 2 - Severity: Nit
+* **Id:** `st-2-8`
 * **Reviewer Lens:** `egm-style`
-* **Affected Scope:** líneas 257, 263, 266, 300
-* **Discrepancy Description:** "la misma regla de siempre" (257) es vago y su "Motivo" duplica la frase anterior; "devuelve `None` como hoy, o una marca de cuota" (263) no nombra el tipo (ver Major 5); "no debe romper el spawn" aparece también como test en 300; el "Motivo" del archivo 2 (266, "run.py solo orquesta") repite la línea 144.
-* **Rationale & Recommendation:** citar la regla de relleno de `DEFAULTS`, dejar cada afirmación en un solo lugar, eliminar el "Motivo" duplicado.
+* **Affected Scope:** líneas 154-156, 266, 270
+* **Discrepancy Description:** la 266 explica por qué (`threading.Thread`) en vez de especificar; la 270 repite la 160; la 154 anuncia "cuatro consecuencias" pero la segunda viñeta es una solución.
+* **Rationale & Recommendation:** dejar "no devuelve nada", quitar la repetición y reetiquetar la lista.
 
-#### Nit 10. "Sin patrones, el comportamiento no cambia" repetido - Severity: Nit
-* **Id:** `st-1-9`
+#### Nit 10. Mezcla de issues y doble creación repetidas tres veces - Severity: Nit
+* **Id:** `st-2-10`
 * **Reviewer Lens:** `egm-style`
-* **Affected Scope:** líneas 130, 138, 275, 283-284, 306
-* **Rationale & Recommendation:** enunciarlo una vez (criterio de fusión de la 138) y remitir a él.
+* **Affected Scope:** líneas 62, 176, 179, 361
+* **Rationale & Recommendation:** dejar el texto completo en 176/179 y que el archivo 12 remita a él.
 
-#### Nit 11. Relleno en Verificación - Severity: Nit
-* **Id:** `st-1-10`
+#### Nit 11. Umbrales copiados en archivo 9 y verificación sin resolver - Severity: Nit
+* **Id:** `st-2-11`
 * **Reviewer Lens:** `egm-style`
-* **Affected Scope:** líneas 344-346
-* **Discrepancy Description:** "no aplica; Python sin compilación" es relleno; "(no se prevé)" es una cobertura sin decisión asociada.
-* **Rationale & Recommendation:** quitar la línea de Compilation o escribir "no aplica"; sustituir "(no se prevé)" por el disparador exacto ("se regenera si el diff toca `agents/`"). Mantener la sección "Lo que no se puede comprobar antes del piloto" (352).
-
-#### Nit 12. Placement del nuevo bloque de tests y `NEXT_ACTION["quota"]` - Severity: Nit
-* **Id:** `ir-1-13`
-* **Reviewer Lens:** `egm-implementation-readiness`
-* **Affected Scope:** líneas 276, 289
-* **Discrepancy Description:** confirmar que `NEXT_ACTION["quota"]` sin `{id}` se formatea bien con `.format(id=...)`, y `st-1-1`-style: el `quota_wait`/`NEXT_ACTION` deben coincidir con el test.
-* **Rationale & Recommendation:** una frase de confirmación en el plan.
+* **Affected Scope:** líneas 346, 365-366, 370, 174
+* **Discrepancy Description:** el archivo 9 copia los umbrales A/B/C y la regla de salida de G3 (35-40) y pueden divergir. La 365 deja `grep safety tests/test_installer.py` al implementador (el revisor `cd` ya lo comprobó: `test_installer.py:464-476` solo mira `spawn_timeout_sec`, así que las claves nuevas no lo rompen). La 366 dice "el CI del repo" sin nombrar comando. La 370 repite la Fase 0 con texto distinto (174 omite `FACTORY_BENCH=1` y `--harness claude`).
+* **Rationale & Recommendation:** decir "copia literal de G3", escribir el resultado esperado del grep, nombrar el CI y usar el mismo comando en 174 y 370.
 
 ## Notas del sintetizador
 
-* El revisor de estilo encabezó su hallazgo 1 con dos observaciones que resultaron consistentes (rangos 1-7/8-12 y referencias a "archivo 2" y "archivo 9"); solo se conservó la parte válida (etiqueta "Create" errónea).
-* Severidades divergentes entre revisores (Blocker 2 y Blocker 1 de `ir` frente a Major en `cd`) se resolvieron al nivel más alto, porque ambos fallos anulan la función a menos que se especifiquen.
+* Las afirmaciones verificadas como correctas por los revisores incluyen: `job.py` 31, 42, 272, 287, 316-325, 411-419, 1223-1230, 1265, 1795, 1808, 1904, 2335, 2346, 2363; `run.py` 31, 126-129, 184, 195; `safety.parse_at` en `safety.py:111`; `config.json` 316-358; `SKILL.md:45`; secciones de README "Topes de gasto" y "Jobs atascados".
+* Severidad: `cd-2-1` se mantiene como Blocker porque el test que el plan exige no puede pasar y la afirmación sobre el código es falsa; `ir-2-1` y `cd-2-3` se fusionaron en Major 1 (mismo defecto, mismas líneas).
+* `st-2-1` se conserva como Major por las contradicciones ya existentes entre copias, no por la duplicación en sí.
