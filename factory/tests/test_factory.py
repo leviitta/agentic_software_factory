@@ -6,7 +6,9 @@ los contratos de línea 1 y un `gh` falso para el modo GitHub. Solo biblioteca e
 
   python3 factory/tests/test_factory.py            # o: factory/bin/selftest
 """
+import contextlib
 import hashlib
+import io
 import json
 import os
 import shutil
@@ -568,6 +570,9 @@ elif mode == "cost":
     print(json.dumps({"total_cost_usd": 0.0123, "usage": {"input_tokens": 5}, "is_error": False}))
 elif mode == "env":
     print(json.dumps({"secret": os.environ.get("SECRET_TOKEN"), "agent": os.environ.get("FACTORY_AGENT"), "job": os.environ.get("FACTORY_JOB")}))
+elif mode == "quota":  # el agente choca con el límite de uso de Claude Pro
+    print("Claude AI usage limit reached|1700000000", file=sys.stderr)
+    sys.exit(1)
 else:
     print("respuesta sin JSON")
     for i in range(30):
@@ -597,7 +602,8 @@ class RunLaunchTests(unittest.TestCase):
         self.fake.write_text(FAKE_AGENT, encoding="utf-8")
         self.tpl = f'"{Path(sys.executable).as_posix()}" "{self.fake.as_posix()}" {{agent}} {{prompt_file}}'
         self.sp = {"job": "j1", "agent": "backend-implementer", "model": "sonnet", "model_id": "m-1", "stage": "build",
-                   "cwd": str(self.root), "attempt": 1, "prompt": "haz algo"}
+                   "cwd": str(self.root), "attempt": 1, "prompt": "haz algo",
+                   "output": str(self.root / "factory" / "jobs" / "j1" / "attempt-1" / "build-T1.md")}
         sys.path.insert(0, str(BIN))
         import run as runmod
         import safety
@@ -668,6 +674,29 @@ class RunLaunchTests(unittest.TestCase):
         self.assertIn("costo medido=$0.500", line)
         self.assertIn("estimado=$1.00 (1 spawns)", line)
         self.assertIn("2 spawns no medidos", line)
+
+    def test_quota_match_costs_nothing_and_ignores_case(self):
+        line = self.launch("quota", self.sf(quota_patterns=["USAGE limit reached"]))
+        self.assertEqual((line["usd"], line["measured"], line["estimated"], line["exit"]), (0.0, False, False, 1))
+
+    def test_quota_text_without_patterns_or_safety_is_treated_as_before(self):
+        line = self.launch("quota", self.sf())
+        self.assertEqual((line["usd"], line["estimated"]), (1.0, True), "sin patrones no hay detección")
+        self.assertIsNone(self.launch("quota", None)["usd"], "sin bloque safety tampoco")
+
+    def test_timeout_is_never_a_quota_hit(self):
+        pidfile = self.root / "child.pid"
+        line = self.launch("hang", self.sf(spawn_timeout_sec=2, quota_patterns=["."]), FAKE_PIDFILE=str(pidfile))
+        self.assertEqual((line["exit"], line["usd"], line["estimated"]), ("timeout", 1.0, True))
+
+    def test_invalid_regex_is_ignored_and_warned_once(self):
+        self.run._BAD_QUOTA.clear()
+        buf = io.StringIO()
+        with contextlib.redirect_stderr(buf):
+            first = self.launch("quota", self.sf(quota_patterns=["(", "usage limit"]))
+            self.launch("quota", self.sf(quota_patterns=["(", "usage limit"]))
+        self.assertEqual(first["usd"], 0.0, "el regex válido que sigue al inválido sigue funcionando")
+        self.assertEqual(buf.getvalue().count("regex inválido"), 1)
 
     def test_spawn_request_carries_the_stage(self):
         (self.root / "etapa").mkdir()
@@ -803,6 +832,199 @@ class BudgetTests(unittest.TestCase):
         self.cost(f, jid, 9999)
         self.assertTrue(f.tick()["spawn"])
         self.assertNotEqual(f.load(jid)["stage"], "needs-human")
+
+
+class QuotaTests(unittest.TestCase):
+    """Límite de uso de Claude Pro: quota-hit, resume, reanudación automática en tick-all y detección en run.py."""
+    PATTERN = "usage limit"
+
+    def setUp(self):
+        self._tmp = tempfile.TemporaryDirectory()
+        self.tmp = self._tmp.name
+        self.fake = Path(self.tmp) / "fake_agent.py"
+        self.fake.write_text(FAKE_AGENT, encoding="utf-8")
+
+    def tearDown(self):
+        self._tmp.cleanup()
+
+    def make(self, backlog=("Algo",), start=True, runner=False, **sf):
+        over = {"safety": {"quota_patterns": [self.PATTERN], **sf}, "concurrency": 1}
+        if runner:
+            over["runner"] = {"claude": f'"{Path(sys.executable).as_posix()}" "{self.fake.as_posix()}" {{agent}} {{prompt_file}}'}
+        f = Factory(self.tmp, backlog=list(backlog), cfg_over=over)
+        if not start:
+            return f, None, None
+        out = f.tick()
+        return f, out["log"][0].split()[0], out
+
+    def key(self, sp):
+        return sp["output"].replace("\\", "/").split(f"/jobs/{sp['job']}/", 1)[1]
+
+    def hit(self, f, sp, check=True):
+        return f.job("quota-hit", sp["job"], "--output", self.key(sp), check=check)
+
+    def edit(self, f, jid, **fields):
+        path = f.repo / "factory" / "jobs" / jid / "job.json"
+        j = json.loads(path.read_text(encoding="utf-8"))
+        j.update(fields)
+        path.write_text(json.dumps(j), encoding="utf-8")
+
+    def to_stage(self, f, stage, behaviors=None):
+        return f.drive(behaviors, until=lambda fx, o: any(sp["stage"] == stage for sp in o["spawn"]))
+
+    def run_once(self, f, mode):
+        return sh([sys.executable, str(f.repo / "factory" / "bin" / "run.py"), "--once"], f.repo, env=dict(f.env, FAKE_MODE=mode))
+
+    def test_quota_hit_parks_the_job_and_returns_the_attempt(self):
+        f, jid, out = self.make()
+        sp = out["spawn"][0]
+        before = f.load(jid)
+        self.assertEqual(before["spawns"][self.key(sp)], 1)
+        self.hit(f, sp)
+        j = f.load(jid)
+        self.assertEqual((j["stage"], j["parked_kind"], j["parked_from"], j["quota_hits"]), ("needs-human", "quota", "intake", 1))
+        self.assertEqual((j["spawns"][self.key(sp)], j["rounds_used"]), (0, before["rounds_used"]), "el intento no cuenta y las rondas no se tocan")
+        self.assertGreater(datetime.fromisoformat(j["quota_reset_at"]) - datetime.now(timezone.utc), timedelta(hours=4))
+        why = f.job("why", jid).stdout
+        self.assertIn("espera el reinicio de la ventana de Pro", why)
+
+    def test_parallel_reviewers_second_hit_only_returns_its_attempt(self):
+        # la etapa review devuelve un spawn por revisor en una sola llamada; se fija ese estado sin recorrer la gate
+        f, jid, _ = self.make()
+        keys = ["attempt-1/review-code.md", "attempt-1/review-security.md"]
+        self.edit(f, jid, stage="review", spawns={k: 1 for k in keys})
+        self.assertEqual(f.job("quota-hit", jid, "--output", keys[0]).returncode, 0)
+        self.assertEqual(f.job("quota-hit", jid, "--output", keys[1]).returncode, 0)
+        j = f.load(jid)
+        self.assertEqual((j["stage"], j["parked_kind"], j["parked_from"], j["quota_hits"]), ("needs-human", "quota", "review", 1), "el segundo golpe no suma")
+        self.assertEqual([j["spawns"][k] for k in keys], [0, 0])
+
+    def test_third_hit_blocks_and_feedback_clears_the_state(self):
+        f, _, _ = self.make(start=False, quota_reset_hours=0)
+        out = self.to_stage(f, "build")
+        jid = f.jobs()[0]
+        for n in (1, 2, 3):
+            sp = next(s for s in out["spawn"] if s["stage"] == "build")
+            self.hit(f, sp)
+            j = f.load(jid)
+            if n < 3:
+                self.assertEqual((j["parked_kind"], j["quota_hits"]), ("quota", n))
+                out = f.tick()  # con quota_reset_hours=0 la hora ya pasó: se reanuda solo y vuelve a lanzar el agente
+                self.assertTrue(any(s["stage"] == "build" for s in out["spawn"]), out)
+        j = f.load(jid)
+        self.assertEqual((j["stage"], j["parked_kind"], j["quota_hits"]), ("needs-human", "blocked", 3))
+        self.assertNotIn("quota_reset_at", j)
+        out = f.tick()
+        self.assertEqual((out["spawn"], out.get("quota_wait")), ([], None), "un job blocked no se reanuda solo")
+        self.assertEqual(f.load(jid)["parked_kind"], "blocked")
+        f.job("feedback", jid, input="sigue")
+        j = f.load(jid)
+        self.assertEqual((j["stage"], j["parked_kind"], j["quota_hits"]), ("build", None, 0))
+        self.assertNotIn("quota_reset_at", j)
+        out = f.tick()
+        sp = next(s for s in out["spawn"] if s["stage"] == "build")
+        self.hit(f, sp)  # sin la limpieza de parked_kind, este golpe real se rechazaría y el intento se perdería
+        self.assertEqual((f.load(jid)["parked_kind"], f.load(jid)["quota_hits"]), ("quota", 1))
+
+    def test_manual_resume_returns_the_job_and_resets_hits(self):
+        f, jid, out = self.make()
+        self.hit(f, out["spawn"][0])
+        r = f.job("resume", jid)
+        self.assertIn("aún no pasa", r.stdout)
+        j = f.load(jid)
+        self.assertEqual((j["stage"], j["parked_kind"], j["quota_hits"]), ("intake", None, 0))
+        self.assertNotIn("quota_reset_at", j)
+        self.assertTrue(f.tick()["spawn"], "tras reanudar el job vuelve a lanzar agentes")
+
+    def test_commands_refuse_what_they_should(self):
+        f, jid, out = self.make()
+        sp = out["spawn"][0]
+        r = f.job("quota-hit", jid, check=False)
+        self.assertEqual(r.returncode, 1)
+        self.assertIn("--output", r.stderr)
+        r = f.job("quota-hit", jid, "--output", "attempt-9/nada.md", check=False)
+        self.assertEqual(r.returncode, 1, "una clave sin spawn registrado")
+        r = f.job("resume", jid, check=False)
+        self.assertEqual(r.returncode, 1)
+        self.assertIn("solo aplica a jobs estacionados por presupuesto o por cuota", r.stderr)
+        self.edit(f, jid, stage="merging")
+        self.assertEqual(self.hit(f, sp, check=False).returncode, 1, "merging no lanza agentes")
+        self.edit(f, jid, stage="needs-human", parked_kind="budget")
+        self.assertEqual(self.hit(f, sp, check=False).returncode, 1, "un job estacionado por otro motivo no se toca")
+        self.edit(f, jid, stage="intake", parked_kind=None)
+        self.hit(f, sp)
+        r = f.job("raise-budget", jid, "5", check=False)
+        self.assertEqual(r.returncode, 1)
+        self.assertIn("solo aplica a jobs estacionados por presupuesto", r.stderr)
+        self.assertNotIn("o por cuota", r.stderr, "raise-budget no acepta cuota")
+
+    def test_tick_all_waits_without_creating_jobs_or_finishing(self):
+        f, jid, out = self.make(backlog=("Uno", "Dos"))
+        self.hit(f, out["spawn"][0])
+        o = f.tick()
+        self.assertEqual((o["spawn"], o["done"], o.get("quota_wait")), ([], False, True))
+        self.assertEqual(f.jobs(), [jid], "un job nuevo chocaría con la misma cuota")
+
+    def test_tick_all_resumes_when_the_hour_passed(self):
+        f, jid, out = self.make(quota_reset_hours=0)
+        self.hit(f, out["spawn"][0])
+        o = f.tick()
+        self.assertTrue(o["spawn"])
+        self.assertNotIn("quota_wait", o)
+        self.assertTrue(any("terminó la espera" in line for line in o["log"]), o["log"])
+        self.assertIsNone(f.load(jid)["parked_kind"])
+
+    def test_tick_all_without_a_slot_keeps_waiting_and_does_not_abort(self):
+        f, jid, out = self.make(quota_reset_hours=0)
+        self.hit(f, out["spawn"][0])
+        cfgp = f.repo / "factory" / "config.json"
+        cfg = json.loads(cfgp.read_text(encoding="utf-8"))
+        cfg["concurrency"] = 0  # sin slots: alloc_slot lanza NoSlot
+        cfgp.write_text(json.dumps(cfg), encoding="utf-8")
+        o = f.tick()
+        self.assertEqual((o["spawn"], o.get("quota_wait")), ([], True), "la hora pasó, pero sin slot sigue en espera")
+        self.assertEqual(f.load(jid)["parked_kind"], "quota")
+
+    def test_unreadable_reset_time_counts_as_passed(self):
+        f, jid, out = self.make()
+        self.hit(f, out["spawn"][0])
+        self.edit(f, jid, quota_reset_at="basura")
+        self.assertTrue(f.tick()["spawn"])
+
+    def test_non_transient_resume_failure_parks_the_job_for_a_person(self):
+        f, jid, out = self.make(quota_reset_hours=0)
+        self.hit(f, out["spawn"][0])
+        self.edit(f, jid, parked_from=None)
+        o = f.tick()
+        j = f.load(jid)
+        self.assertEqual((j["stage"], j["parked_kind"]), ("needs-human", "blocked"))
+        self.assertIn("no se pudo reanudar tras el límite de Pro", j["parked_reason"])
+        self.assertTrue(any("no se pudo reanudar" in line for line in o["log"]), o["log"])
+        self.assertNotIn("quota_wait", o, "ya no espera al reloj: run.py no debe quedarse esperando")
+
+    def test_run_once_detects_the_limit_parks_without_cost_and_the_budget_does_not_fire(self):
+        f, _, _ = self.make(start=False, runner=True, budget={"per_job_usd": 0.5, "per_day_usd": None, "per_week_usd": None})
+        r = self.run_once(f, "quota")
+        jid = f.jobs()[0]
+        j = f.load(jid)
+        self.assertEqual((j["stage"], j["parked_kind"]), ("needs-human", "quota"), r.stdout + r.stderr)
+        self.assertIn("límite de uso de Pro", r.stdout)
+        costs = [json.loads(line) for line in (f.repo / "factory" / "jobs" / jid / "costs.jsonl").read_text(encoding="utf-8").splitlines()]
+        self.assertEqual((costs[-1]["usd"], costs[-1]["measured"], costs[-1]["estimated"]), (0.0, False, False))
+        self.edit(f, jid, quota_reset_at="2000-01-01T00:00:00+00:00")
+        o = f.tick()
+        self.assertTrue(o["spawn"], "el golpe no costó nada: el tope de 0,5 USD no estacionó el job por presupuesto")
+        self.assertIsNone(f.load(jid)["parked_kind"])
+
+    def test_run_once_with_empty_patterns_behaves_as_before(self):
+        f, _, _ = self.make(start=False, runner=True, quota_patterns=[])
+        self.run_once(f, "quota")
+        jid = f.jobs()[0]
+        j = f.load(jid)
+        self.assertNotEqual(j["stage"], "needs-human")
+        self.assertIsNone(j.get("parked_kind"))
+        costs = [json.loads(line) for line in (f.repo / "factory" / "jobs" / jid / "costs.jsonl").read_text(encoding="utf-8").splitlines()]
+        self.assertEqual((costs[-1]["usd"], costs[-1]["estimated"]), (1.0, True))
 
 
 class GateTests(unittest.TestCase):

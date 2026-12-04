@@ -18,6 +18,7 @@ loop:
       continue
   si out.done: factory/bin/job summary y termina
   si no: hay esperas (locks, slots, personas): informa out.waiting y termina
+  (si out.quota_wait es true, un job espera la ventana de Pro: no hay nada que hacer; un tick posterior lo reanuda)
 ```
 
 ## Cómo lanzar cada elemento de `out.spawn`
@@ -42,7 +43,7 @@ loop:
 - `/factory feedback <id> <texto>`: guarda el texto en un archivo temporal y ejecuta `factory/bin/job feedback <id> --file <archivo>` (intento nuevo, presupuesto de rondas reiniciado). Luego el bucle.
 - `/factory approve <id>`: solo si la persona lo pide explícitamente: `factory/bin/job approve <id>`. Luego el bucle (mergea).
 - `/factory reject <id> [motivo]`: `factory/bin/job reject <id> --file <archivo>`.
-- `/factory raise-budget <id> <usd> [--scope job|day|week]`: solo si la persona lo pide: `factory/bin/job raise-budget ...` sube el tope de gasto y reanuda un job estacionado por presupuesto (`parked_kind=budget`). `/factory resume <id>` lo reanuda sin subir nada si ya está bajo los topes.
+- `/factory raise-budget <id> <usd> [--scope job|day|week]`: solo si la persona lo pide: `factory/bin/job raise-budget ...` sube el tope de gasto y reanuda un job estacionado por presupuesto (`parked_kind=budget`). `/factory resume <id>` lo reanuda sin subir nada si ya está bajo los topes, y también reanuda un job estacionado por el límite de Pro (`parked_kind=quota`; `tick-all` lo reanuda solo cuando pasa la hora estimada).
 - `/factory approve <id>` tras `parked_kind=approval` con motivo "el diff cambió al integrar la base": la aprobación anterior se descartó; la persona revisa el diff nuevo antes de aprobar otra vez. Con `policy.autonomy: autonomous` solo `auth`/`payments` piden persona; `factory/bin/job doctor --check autonomy` valida las precondiciones.
 - Modo local: al llegar a `approve` el job deja `factory/jobs/<id>/review.md` y la rama `factory/<id>`; antes de `/factory approve <id>` muéstrale a la persona el `review.md`. El merge es solo fast-forward; si la rama base tiene cambios sin guardar el job queda en `needs-human` (`parked_kind=conflict`) y la persona debe guardarlos o descartarlos y volver a aprobar.
 - No ejecutes `bench/run.py` ni `bench/smoke_harness.py` con `FACTORY_BENCH=1` por tu cuenta: gastan dinero real. Si la persona quiere verificar la fábrica con agentes reales, que lo pida y que fije `FACTORY_BENCH_MAX_USD`; `--self-test` y `--dry-run` son gratis.

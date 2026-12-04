@@ -20,7 +20,7 @@ import sys
 import tempfile
 import traceback
 from contextlib import contextmanager
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import NamedTuple
 
@@ -313,9 +313,22 @@ def is_stuck(job):
     return running(job) and not job.get("parked_reason") and idle_minutes(job) > stuck_minutes()
 
 
+def is_quota(job):
+    """Job estacionado por el límite de uso de Claude Pro: espera al reloj, no a una persona."""
+    return job["stage"] == "needs-human" and job.get("parked_kind") == "quota"
+
+
+def quota_due(job):
+    """True si ya pasó la hora estimada de reinicio de la ventana. Una hora ausente o ilegible cuenta como pasada."""
+    at = safety.parse_at(job.get("quota_reset_at"))
+    return at is None or at <= datetime.now(timezone.utc)
+
+
 def waits_for_human(job, jobs, seen=None):
     """True si el job solo espera a una persona: needs-human/needs-info, o un lock cuyo dueño espera a una persona.
-    Un ciclo de locks no es una espera: es un atasco."""
+    Un ciclo de locks no es una espera: es un atasco. Un job en cuota espera al reloj: no cuenta."""
+    if is_quota(job):
+        return False
     if job["stage"] in ("needs-human", "needs-info"):
         return True
     if job.get("parked_kind") != "lock":
@@ -1675,13 +1688,38 @@ def queue_candidates():
     return [("backlog", None, t) for t in backlog_candidates()]
 
 
+def resume_due_quota(log):
+    """Reanuda los jobs en cuota cuya hora de reinicio ya pasó. Sin slot (NoSlot) el job espera al siguiente tick;
+    cualquier otro rechazo lo pasa a una persona (blocked) para que run.py no espere sin fin."""
+    for j in all_jobs():
+        if not is_quota(j) or not quota_due(j):
+            continue
+        try:
+            dest = _require_park(j, ("quota",))
+            log.append(_resume_parked(j, dest, "tick-all: terminó la espera de la ventana de Pro"))
+        except NoSlot:
+            pass
+        except Refused as e:
+            j = load_job(j["id"])  # descarta cambios a medias en memoria
+            j["parked_kind"] = "blocked"
+            j["parked_reason"] = f"no se pudo reanudar tras el límite de Pro: {e}"
+            j["parked_at"] = now()
+            save_job(j)
+            log.append(f"{j['id']}: {j['parked_reason']}")
+
+
+def quota_pending():
+    return any(is_quota(j) for j in all_jobs())
+
+
 def cmd_tick_all(_args):
     log, spawns, waiting = [], [], []
     with factory_lock(name="tick-all"):
+        resume_due_quota(log)
         tried, ticked = set(), set()
         for _ in range(int(CFG["concurrency"]) + 20):
             created = False
-            while free_slot() is not None:
+            while free_slot() is not None and not quota_pending():  # un job nuevo chocaría con la misma cuota
                 cands = [c for c in queue_candidates() if (c[1] or c[2]) not in tried]
                 if not cands:
                     break
@@ -1715,8 +1753,10 @@ def cmd_tick_all(_args):
     pending = [j for j in jobs.values() if j["stage"] not in ("merged", "rejected")]
     # done: nada que lanzar y todo job no terminal espera solo a una persona (un ciclo de locks es un atasco)
     done = not spawns and all(waits_for_human(j, jobs) for j in pending)
-    print(json.dumps({"spawn": spawns, "waiting": waiting, "log": log, "active": active, "done": done},
-                     indent=2, ensure_ascii=False))
+    out = {"spawn": spawns, "waiting": waiting, "log": log, "active": active, "done": done}
+    if any(is_quota(j) for j in jobs.values()):
+        out["quota_wait"] = True  # run.py reinicia su contador de inactividad: la ventana de Pro dura más que run_max_idle_sec
+    print(json.dumps(out, indent=2, ensure_ascii=False))
 
 
 def cmd_tick(args):
@@ -1761,6 +1801,9 @@ def cmd_feedback(args):
         job["rounds_used"] = 1
         job["current_task"] = None
         job["parked_reason"] = None
+        job["parked_kind"] = None  # sin esto, un golpe de cuota tras feedback se rechazaría por tener un parked_kind viejo
+        job.pop("quota_reset_at", None)
+        job["quota_hits"] = 0
         job["human_approval"] = None
         attempt_dir(job)
         line = transition(job, "build", f"feedback-{job['feedback_count']}.md; presupuesto de rondas reiniciado")
@@ -1792,9 +1835,12 @@ def cmd_approve(args):
     print(line)
 
 
-def _require_budget_park(job):
-    if job["stage"] != "needs-human" or job.get("parked_kind") != "budget":
-        raise Refused(f"solo aplica a jobs estacionados por presupuesto (está en {job['stage']}, parked_kind={job.get('parked_kind')}); "
+def _require_park(job, kinds=("budget",)):
+    """Exige un job en needs-human con parked_kind en `kinds` y devuelve la etapa a la que vuelve (parked_from).
+    El mensaje empieza siempre igual: así el test de raise-budget y resume no cambia cuando `kinds` incluye quota."""
+    if job["stage"] != "needs-human" or job.get("parked_kind") not in kinds:
+        extra = " o por cuota" if "quota" in kinds else ""
+        raise Refused(f"solo aplica a jobs estacionados por presupuesto{extra} (está en {job['stage']}, parked_kind={job.get('parked_kind')}); "
                       "usa feedback o approve según corresponda")
     dest = job.get("parked_from")
     if not dest:
@@ -1813,13 +1859,59 @@ def _resume_after_budget(job, dest, note):
         s = r["over"][0]
         return (f"{job['id']}: sigue sobre el tope {BUDGET_NAMES[s]} (${r['spent'][s]:.2f} de ${r['caps'][s]:.2f}); "
                 "queda estacionado. Sube ese tope con raise-budget.")
+    return _resume_parked(job, dest, note)
+
+
+def _resume_parked(job, dest, note):
+    """Devuelve el job a la etapa de la que se estacionó (alloc_slot puede lanzar NoSlot antes de tocar nada).
+    Limpia parked_* y quota_reset_at. Devuelve la línea de transition."""
     alloc_slot(job)
     job["parked_reason"] = None
     job["parked_kind"] = None
+    job.pop("quota_reset_at", None)
     line = transition(job, dest, note)
     gh_label(job, remove=labels()["needs_human"])
     save_job(job)
     return line
+
+
+QUOTA_STAGES = ("intake", "spec", "build", "review", "approve")  # etapas que lanzan agentes (gate y merging no)
+
+
+def cmd_quota_hit(args):
+    """El agente de un spawn chocó con el límite de uso de Claude Pro (lo detecta run.py con safety.quota_patterns).
+    Devuelve el intento y estaciona el job (quota) o, tras quota_max_hits golpes, lo pasa a una persona (blocked)."""
+    key = args.get("output")
+    if not key:
+        raise Refused("uso: factory/bin/job quota-hit <id> --output <clave>")
+    with factory_lock(10, "quota-hit"):
+        job = load_job(args["id"])
+        spawns = job.setdefault("spawns", {})
+        if key not in spawns:
+            raise Refused(f"{job['id']} no tiene un spawn registrado para {key}")
+        if job["stage"] == "needs-human" and job.get("parked_kind") in ("quota", "blocked"):
+            # otro spawn del mismo lote (p. ej. los revisores) ya estacionó el job: solo se devuelve este intento
+            spawns[key] = max(0, spawns[key] - 1)
+            save_job(job)
+            print(f"{job['id']}: ya estaba estacionado ({job['parked_kind']}); intento de {key} devuelto")
+            return
+        if job["stage"] not in QUOTA_STAGES or job.get("parked_kind"):
+            raise Refused(f"quota-hit solo aplica a un spawn en vuelo (etapa {job['stage']}, parked_kind={job.get('parked_kind')})")
+        sf = safety.get(CFG) or safety.DEFAULTS
+        spawns[key] = max(0, spawns[key] - 1)  # el intento no cuenta; rounds_used no se toca
+        job["quota_hits"] = int(job.get("quota_hits") or 0) + 1
+        if job["quota_hits"] >= int(sf["quota_max_hits"]):
+            job.pop("quota_reset_at", None)
+            park_human(job, f"{job['quota_hits']} golpes seguidos contra el límite de uso de Claude Pro (safety.quota_max_hits={sf['quota_max_hits']}). "
+                            "Puede ser un límite semanal o un falso positivo de safety.quota_patterns. "
+                            "Revisa el log del último spawn y usa `job feedback` o `job reject`.", "blocked")
+            print(f"{job['id']}: tope de golpes de cuota alcanzado; pasa a una persona")
+            return
+        reset = (datetime.now(timezone.utc) + timedelta(hours=float(sf["quota_reset_hours"]))).isoformat(timespec="seconds")
+        job["quota_reset_at"] = reset
+        park_human(job, f"Se alcanzó el límite de uso de Claude Pro (golpe {job['quota_hits']} de {sf['quota_max_hits']}). "
+                        f"Reinicio estimado: {reset}. `tick-all` lo reanuda solo, o `job resume {job['id']}` lo fuerza.", "quota")
+        print(f"{job['id']}: estacionado por cuota hasta {reset}")
 
 
 def cmd_raise_budget(args):
@@ -1832,7 +1924,7 @@ def cmd_raise_budget(args):
         raise Refused("uso: factory/bin/job raise-budget <id> <usd >= 0> [--scope job|day|week]")
     with factory_lock(10, "raise-budget"):
         job = load_job(args["id"])
-        dest = _require_budget_park(job)
+        dest = _require_park(job, ("budget",))
         if scope == "job":
             job["budget_extra_usd"] = float(job.get("budget_extra_usd") or 0) + usd
             save_job(job)
@@ -1845,7 +1937,13 @@ def cmd_raise_budget(args):
 def cmd_resume(args):
     with factory_lock(10, "resume"):
         job = load_job(args["id"])
-        dest = _require_budget_park(job)
+        dest = _require_park(job, ("budget", "quota"))
+        if job.get("parked_kind") == "quota":  # los topes en USD no miden la cuota: no se consultan
+            if not quota_due(job):
+                print(f"aviso: la hora de reinicio estimada ({job.get('quota_reset_at')}) aún no pasa; se reanuda igual por decisión humana")
+            job["quota_hits"] = 0
+            print(_resume_parked(job, dest, "resume: reanudado a mano tras el límite de Pro"))
+            return
         r = spend_report(job)
         if r and r["over"]:
             s = r["over"][0]
@@ -1904,6 +2002,7 @@ def cmd_queue(_args):
 NEXT_ACTION = {
     "approval": "revisa review.md y ejecuta `job approve {id}` o `job reject {id}`",
     "budget": "`job raise-budget {id} <usd>` o `job resume {id}`",
+    "quota": "espera el reinicio de la ventana de Pro; `tick-all` lo reanuda solo, o ejecuta `job resume {id}` para forzarlo",
     "gate-vacuous": "arregla factory/checks.sh o ejecuta `job canary`, luego `job regate {id}`",
     "conflict": "resuelve el conflicto o limpia el checkout, luego `job feedback {id}`",
     "security": "lee needs-human.md y errors.log; `job feedback {id}` o `job reject {id}`",
@@ -2308,7 +2407,8 @@ USAGE = """factory/bin/job <comando>
   reply <id> [--file F]       respuesta del autor (modo local) needs-info -> intake
   reject <id> [--file F]
   raise-budget <id> <usd> [--scope job|day|week]   sube un tope de gasto y reanuda el job estacionado por presupuesto
-  resume <id>                 reanuda un job estacionado por presupuesto si ya está bajo todos los topes
+  resume <id>                 reanuda un job estacionado por presupuesto (si ya está bajo todos los topes) o por cuota
+  quota-hit <id> --output <clave>   (lo llama run.py) el spawn chocó con el límite de Pro: devuelve el intento y estaciona el job
   tasks <id> | tasks --file tasks.json
   route <id> | route --risk high --surfaces auth,ui
   gate <id>                   re-ejecuta el gate (diagnóstico; solo jobs en la etapa gate)
@@ -2332,7 +2432,7 @@ def parse_args(argv):
             args[a[2:]] = True
             i += 1
             continue
-        if a in ("--file", "--risk", "--surfaces", "--scope", "--check") and i + 1 < len(rest):
+        if a in ("--file", "--risk", "--surfaces", "--scope", "--check", "--output") and i + 1 < len(rest):
             key = a[2:]
             args[key] = rest[i + 1] if key != "surfaces" else [s for s in rest[i + 1].split(",") if s]
             i += 2
@@ -2343,7 +2443,7 @@ def parse_args(argv):
         sys.exit("uso: factory/bin/job raise-budget <id> <usd> [--scope job|day|week]")
     if cmd == "status" and not pos and not args.get("stuck"):
         sys.exit("uso: factory/bin/job status <job-id> | status --stuck")
-    if cmd in ("tick", "feedback", "approve", "reply", "reject", "gate", "resume", "raise-budget", "regate", "why") and not pos:
+    if cmd in ("tick", "feedback", "approve", "reply", "reject", "gate", "resume", "raise-budget", "regate", "why", "quota-hit") and not pos:
         sys.exit(f"uso: factory/bin/job {cmd} <job-id>")
     if cmd == "create":
         if not pos:
@@ -2364,7 +2464,7 @@ COMMANDS = {"tick-all": cmd_tick_all, "tick": cmd_tick, "create": cmd_create, "f
             "approve": cmd_approve, "reply": cmd_reply, "reject": cmd_reject, "queue": cmd_queue,
             "status": cmd_status, "summary": cmd_summary, "tasks": cmd_tasks, "route": cmd_route,
             "gate": cmd_gate, "locks": cmd_locks, "doctor": cmd_doctor, "raise-budget": cmd_raise_budget, "resume": cmd_resume,
-            "regate": cmd_regate, "canary": cmd_canary, "why": cmd_why}
+            "regate": cmd_regate, "canary": cmd_canary, "why": cmd_why, "quota-hit": cmd_quota_hit}
 
 
 def main(argv):
