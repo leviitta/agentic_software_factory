@@ -1,7 +1,7 @@
 # Piloto real de la Agentic Software Factory
 
 *   **Author:** leviitta
-*   **Status:** Proposed
+*   **Status:** Approved
 *   **Date:** 2026-12-03
 
 --------------------------------------------------------------------------------
