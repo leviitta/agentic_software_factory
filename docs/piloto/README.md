@@ -81,3 +81,21 @@ Los archivos de `docs/piloto/` se commitean en el repo de la fábrica. Antes de 
 - tokens, correos u otros datos personales.
 
 En su lugar se escribe un resumen y las rutas relativas al repo de ProyectoIS.
+
+## Desviaciones del diseño encontradas en la Fase 0
+
+Registro de lo que la Fase 0 en ProyectoIS (2026-12-04, fábrica en `c71ecf7`) mostró distinto de lo que el diseño suponía. El diseño (`docs/designs/piloto-real.md`) no se reescribe: queda como lo aprobó el autor y este apartado lo corrige donde haga falta.
+
+| # | Diseño suponía | Hallazgo | Qué se hizo |
+|---|---|---|---|
+| 1 | La condición «la suite pasa en menos de 2 minutos» era una prueba exigente (TensorFlow, `.keras`, `.pkl`). | Los tests propios de ProyectoIS son **4** y corren en 0,4 s. El «97 tests en 58 s» incluía por error `factory/tests/test_factory.py` (el selftest de la fábrica instalada), porque `pytest` sin ruta recolecta todo el repo. | `checks.sh` ejecuta solo `tests/`. La gate completa tarda 0,7 s. El piloto mide con una suite mínima: la gate detecta poco y la revisión humana pesa más. |
+| 2 | El canario aprobaría con la gate de Python por defecto. | Falló: rompe los tres primeros archivos `.py` fuera de `tests/` (`app/api/__init__.py`, `app/api/v1/__init__.py`, `app/api/v1/dashboard.py`) y ningún test los importa. La gate no veía código roto en la capa API. | Se agregó a `checks.sh` un paso `test` que compila todo `app/` con `ast.parse`. Con él el canario aprueba. |
+| 3 | `uv run pytest` funciona. | ProyectoIS no declara `pytest`; `uv run pytest` ejecutaba el `pytest` global del usuario, sin las dependencias del proyecto. | `uv run --frozen --with pytest python -m pytest tests`. |
+| 4 | Protección de rama de GitHub sobre `main` de ProyectoIS como mitigación (Fase 0, punto b). | **No se puede activar:** repositorio privado en el plan gratuito, la API responde 403 («Upgrade to GitHub Pro»). | Sin protección. Queda solo la comprobación manual de que `base_branch` empieza por `piloto/` antes de cada pasada. Es un riesgo aceptado, no resuelto. |
+| 5 | Los archivos que instala la fábrica quedan versionados. | El `.gitignore` de ProyectoIS excluye `*.json` y `*.md`: quedaban fuera `factory/config.json`, `factory/backlog.md`, `.claude/settings.json` (hook del guard), los agentes y las skills. El instalador no avisa. | Reglas `!factory/**/*.json`, `!factory/**/*.md`, `!.claude/settings.json`, `!.claude/agents/*.md` y `!.agents/**/*.md` en el `.gitignore` de la rama del piloto. |
+| 6 | Una pasada `local` no necesita remoto. | `resolve_base_ref()` usa `<remote>/<base_branch>` si existe un remoto con el nombre configurado, también en modo `local`; sin esa rama en el remoto, `job canary` y `create_worktree` fallan. | `remote: "none"` en las pasadas `local`. Las pasadas `github` vuelven a `origin` y publican su rama `piloto/github-<n>`. |
+| 7 | Holdout opcional. | `factory/holdout/` existe (solo con un `README.md`) y `commands.holdout` venía configurado: `pytest` sale con 5 y la gate falla en cada job. | `commands.holdout` vacío para el piloto. |
+
+Para reproducir la Fase 0: clonar ProyectoIS en `~/piloto/ProyectoIS`, rama `piloto/base`, instalar con `software-factory install --harness claude --no-deps` (`--no-deps` evita registrar el MCP de headroom y el plugin egm en el entorno del usuario), aplicar los valores de la sección 1 del diseño y los ajustes de la tabla anterior, commitear y fijar `git tag piloto-base` después del último commit.
+
+Comprobaciones al cierre de la Fase 0: `job doctor` con 0 errores y 0 avisos, `doctor --check autonomy` en 0, canario aprobado, `FACTORY_BENCH=1 python bench/smoke_harness.py --harness claude` verde (hook del guard disparado, 0,0017 USD) y `factory/bin/selftest` con 93 tests OK.
