@@ -1504,6 +1504,19 @@ class LocalMergeTests(unittest.TestCase):
         f.drive()
         self.assertEqual(f.load(jid)["stage"], "merged")
 
+    def test_local_mode_never_uses_a_remote_that_lacks_the_base_branch(self):
+        """Modo local con `origin` que no tiene la rama base: ningún paso hace fetch ni usa origin/<base>."""
+        f = Factory(self.tmp, backlog=["Algo"])
+        bare = Path(self.tmp) / "empty.git"
+        sh(["git", "init", "-q", "--bare", "-b", "main", str(bare)], self.tmp, env=f.env)
+        self.g(f, "remote", "add", "origin", str(bare))
+        jid = self.to_stage(f, "approve")
+        j = f.load(jid)
+        self.assertEqual(j["base_ref"], "main")
+        self.assertNotEqual(j.get("parked_kind"), "error", j.get("parked_reason"))
+        f.drive()
+        self.assertEqual(f.load(jid)["stage"], "merged")
+
     def test_active_clean_base_advances_by_fast_forward(self):
         f = Factory(self.tmp, backlog=["Algo"])
         f.drive()

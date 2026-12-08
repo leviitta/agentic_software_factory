@@ -817,7 +817,7 @@ def has_remote():
 
 def resolve_base_ref(fetch=True):
     base, remote = CFG.get("base_branch", "main"), CFG.get("remote", "origin")
-    if has_remote():
+    if is_github() and has_remote():  # en modo local la base es la rama local: ningún paso depende del remoto
         if fetch:
             run(["git", "fetch", "--quiet", remote, base], cwd=REPO)
         return f"{remote}/{base}"
