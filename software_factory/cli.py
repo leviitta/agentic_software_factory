@@ -149,7 +149,54 @@ def ensure_deps(chosen, dry):
     return done
 
 
-def install(root, chosen, dry):
+def _src_files(src):
+    return sorted(p for p in src.rglob("*") if p.is_file() and p.suffix != ".pyc" and "__pycache__" not in p.parts)
+
+
+def planned_paths(chosen):
+    """Rutas (relativas al repo) que `install` va a escribir. Sin los archivos que solo edita (MERGED)."""
+    fac = SRC / "factory"
+    out = [f"factory/{f.relative_to(fac).as_posix()}" for f in _src_files(fac) if f.name != "graphifyignore"]
+    skills = sorted(d.name for d in (SRC / "skills").iterdir() if d.is_dir())
+    for sk in skills:
+        out += [f".agents/skills/{sk}/{f.relative_to(SRC / 'skills' / sk).as_posix()}" for f in _src_files(SRC / "skills" / sk)]
+    for h in chosen:
+        out += [f"{HARNESSES[h]}/{f.relative_to(SRC / 'agents' / h).as_posix()}" for f in _src_files(SRC / "agents" / h)]
+    if "claude" in chosen:
+        out += [f".claude/skills/{sk}" for sk in skills]  # enlace (o copia): se revisa solo la ruta del enlace
+    return out
+
+
+def ignored_paths(root, paths):
+    """Rutas que el .gitignore excluiría (`git check-ignore`: un archivo ya rastreado no cuenta). None si no se pudo comprobar."""
+    try:
+        r = subprocess.run(["git", "-C", str(root), "check-ignore", "--stdin", "-z"], input="\0".join(paths) + "\0",
+                           capture_output=True, text=True, timeout=120)
+    except (OSError, subprocess.SubprocessError):
+        return None
+    if r.returncode == 0:
+        return [x for x in r.stdout.split("\0") if x]
+    return [] if r.returncode == 1 else None
+
+
+def check_gitignore(root, chosen, force):
+    """Antes de escribir nada: el .gitignore del usuario no debe excluir archivos que instalamos."""
+    paths = [p for p in planned_paths(chosen) if not (p == "factory/config.json" and (root / p).is_file())]  # ese lo conserva copy()
+    bad = ignored_paths(root, paths)
+    if bad is None:
+        return print("AVISO: no se pudo comprobar si el .gitignore excluye archivos de la fábrica (git check-ignore falló); se omite.",
+                     file=sys.stderr)
+    if not bad:
+        return
+    lst = "\n".join(f"  {b}" for b in bad)
+    if not force:
+        sys.exit("ERROR: el .gitignore excluye archivos que instalaría la fábrica (no se versionarían, y sin factory/config.json "
+                 f"ni el hook del guard la fábrica no protege nada):\n{lst}\nCorrige el .gitignore o usa --force para instalar igualmente.")
+    print(f"AVISO: el .gitignore excluye estos archivos de la fábrica (se instalan igualmente por --force):\n{lst}", file=sys.stderr)
+
+
+def install(root, chosen, dry, force=False):
+    check_gitignore(root, chosen, force)
     tx = Txn(root, datetime.now().strftime("%Y%m%d-%H%M%S"))
     mf = root / MANIFEST
     old = mf.read_bytes() if mf.is_file() else None
@@ -196,7 +243,7 @@ def _install(root, chosen, dry, tx):
         shutil.copy2(src, d)
 
     def tree(src, prefix):
-        for f in sorted(p for p in src.rglob("*") if p.is_file() and p.suffix != ".pyc" and "__pycache__" not in p.parts):
+        for f in _src_files(src):
             copy(f, f"{prefix}/{f.relative_to(src).as_posix()}")
 
     def ensure_lines(rel, lines):  # solo añade al final las líneas que falten (bytes intactos, mismo fin de línea)
@@ -216,8 +263,7 @@ def _install(root, chosen, dry, tx):
     print(f"==> Software Factory → {root} (harness: {', '.join(chosen)})")
     new_cfg = not (root / "factory/config.json").is_file()
     fac = SRC / "factory"
-    for f in sorted(p for p in fac.rglob("*") if p.is_file() and p.suffix != ".pyc"
-                    and "__pycache__" not in p.parts and p.name != "graphifyignore"):
+    for f in (p for p in _src_files(fac) if p.name != "graphifyignore"):
         copy(f, f"factory/{f.relative_to(fac).as_posix()}")
     # .graphifyignore y .gitignore suelen ser del usuario: solo se añaden las líneas que falten
     added["graphifyignore"] = ensure_lines(".graphifyignore", (fac / "graphifyignore").read_text(encoding="utf-8").splitlines())
@@ -480,6 +526,7 @@ def main(argv=None):
                      help="coma-separado entre claude,opencode,codex,antigravity,pi; 'dual'=claude,opencode; 'all'=todos")
     ins.add_argument("--dry-run", action="store_true")
     ins.add_argument("--json", action="store_true", help="resumen en JSON por stdout (el log va a stderr); para agentes")
+    ins.add_argument("--force", action="store_true", help="instala aunque el .gitignore excluya archivos de la fábrica (aviso en vez de error)")
     ins.add_argument("--no-deps", action="store_true", help="no instala el CLI graphify ni el plugin egm (CI, entornos sin red)")
     ini = sub.add_parser("init", help="detecta el stack del repo y configura factory/config.json y checks.sh")
     ini.add_argument("dest", nargs="?", default=".")
@@ -516,7 +563,7 @@ def _run(a):
     if not chosen or any(h not in HARNESSES for h in chosen):
         sys.exit(f"ERROR: --harness inválido '{a.harness}'. Usa: {', '.join(HARNESSES)}, dual, all")
     chosen = [h for h in HARNESSES if h in chosen]  # orden estable
-    res = install(root, chosen, a.dry_run)
+    res = install(root, chosen, a.dry_run, a.force)
     if not a.no_deps:
         print("==> Dependencias de usuario (fuera del repo)")
         res["deps_installed"] = ensure_deps(chosen, a.dry_run)

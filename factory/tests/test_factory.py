@@ -1302,6 +1302,31 @@ class AutonomyTests(unittest.TestCase):
         g = Factory(self.tmp + "/otro", cfg_over={"surfaces": {"app": {"paths": ["nada/"], "reviewers": ["code"]}}})
         self.assertIn("ninguna superficie de config.surfaces coincide", g.job("doctor", check=False).stdout)
 
+    def manifest(self, f, *owned):
+        d = f.repo / ".factory-backup"
+        d.mkdir(exist_ok=True)
+        (d / "manifest.json").write_text(json.dumps({"owned": {r: {"kind": "created"} for r in owned}}), encoding="utf-8")
+
+    def test_doctor_warns_about_installed_files_that_gitignore_excludes(self):
+        f = self.factory("supervised")
+        (f.repo / "factory" / "extra.json").write_text("{}")
+        (f.repo / ".gitignore").write_text((f.repo / ".gitignore").read_text() + "*.json\n")
+        self.manifest(f, "factory/extra.json", "src/api/app.py")
+        d = f.job("doctor", check=False)
+        self.assertIn("excluido por .gitignore", d.stdout)
+        self.assertIn("factory/extra.json", d.stdout)
+        self.assertNotIn("src/api/app.py,", d.stdout.split("excluido por .gitignore")[1].split("\n")[0], "un archivo rastreado no cuenta")
+        self.assertNotIn("ERROR: excluido", d.stdout, "es un aviso, no un error")
+
+    def test_doctor_does_not_warn_about_tracked_files_or_without_manifest(self):
+        f = self.factory("supervised")
+        (f.repo / "factory" / "extra.json").write_text("{}")
+        (f.repo / ".gitignore").write_text((f.repo / ".gitignore").read_text() + "*.json\n")
+        self.assertNotIn("excluido por .gitignore", f.job("doctor", check=False).stdout, "sin manifiesto (clon nuevo) se omite")
+        sh(["git", "add", "-f", "factory/extra.json"], f.repo, env=f.env)
+        self.manifest(f, "factory/extra.json")
+        self.assertNotIn("excluido por .gitignore", f.job("doctor", check=False).stdout, "ya rastreado")
+
     def test_doctor_check_autonomy_is_ok_when_supervised(self):
         f = self.factory("supervised")
         self.assertEqual(f.job("doctor", "--check", "autonomy", check=False).returncode, 0)

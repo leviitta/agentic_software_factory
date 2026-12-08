@@ -2317,6 +2317,20 @@ def cmd_doctor(args):
         errs.append("factory/jobs/ no está en .gitignore")
     if not c.get("worktree_pattern", "").startswith("../") and run(["git", "check-ignore", "-q", ".worktrees/x"], cwd=REPO, check=False).returncode != 0:
         errs.append(".worktrees/ no está en .gitignore")
+    mfp = REPO / ".factory-backup" / "manifest.json"  # no se versiona: en un clon nuevo falta y no hay nada que comprobar
+    if mfp.is_file():
+        try:
+            owned = [r for r, i in json.loads(mfp.read_text(encoding="utf-8")).get("owned", {}).items() if i.get("kind") != "merged"]
+        except (ValueError, OSError, AttributeError):
+            owned = []
+            warns.append(".factory-backup/manifest.json ilegible: no se pudo comprobar si el .gitignore excluye archivos de la fábrica")
+        ign = []
+        if owned:  # check-ignore no marca los archivos ya rastreados
+            r = run(["git", "check-ignore", "--stdin", "-z"], cwd=REPO, check=False, input="\0".join(owned) + "\0")
+            ign = [x for x in r.stdout.split("\0") if x] if r.returncode == 0 else []
+        if ign:
+            warns.append("excluido por .gitignore (no se versiona y los worktrees no lo tendrán): " + ", ".join(ign[:10])
+                         + (f" y {len(ign) - 10} más" if len(ign) > 10 else "") + "; corrige el .gitignore o fuérzalo con `git add -f`")
     if not run(["git", "ls-files", "factory/bin/job.py", "factory/config.json"], cwd=REPO, check=False).stdout.strip():
         warns.append("factory/ no está commiteado en la base: los worktrees no tendrán la fábrica ni las rutas protegidas")
     tracked = run(["git", "ls-files"], cwd=REPO, check=False).stdout.splitlines()
