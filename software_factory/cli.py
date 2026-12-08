@@ -256,7 +256,8 @@ def _install(root, chosen, dry, tx):
                 elif not link.is_symlink():
                     raise OSError  # copia de una instalación anterior: refrescar
             except OSError:  # Windows sin privilegio de symlink, o con un enlace que no resuelve: copia
-                if not any(r == rel for r, _ in tx.log):
+                ours = prev is not None and rel in prev["owned"]  # copia que ya instalamos: se refresca en el sitio, sin respaldo
+                if not ours and not any(r == rel for r, _ in tx.log):
                     tx.touch(rel)
                 shutil.copytree(root / f".agents/skills/{sk}", link, dirs_exist_ok=True)
                 print(f"  (sin symlinks utilizables: {rel} es una copia; se refresca al reinstalar)")
