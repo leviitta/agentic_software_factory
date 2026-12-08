@@ -64,6 +64,58 @@ class InstallerTests(unittest.TestCase):
         (self.root / "src").mkdir()
         (self.root / "src/app.py").write_text("print('hola')\n")
 
+    def install_err(self, *args):
+        """Instala y devuelve lo escrito a stderr (el helper run() lo descarta)."""
+        err = io.StringIO()
+        with contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(err):
+            cli.main(["install", str(self.root), "--harness", "claude", "--no-deps", *args])
+        return err.getvalue()
+
+    def refuses(self, *args):
+        with self.assertRaises(SystemExit) as cm:
+            run("install", str(self.root), "--harness", "claude", *args)
+        return str(cm.exception.code)
+
+    def test_install_refuses_before_writing_when_gitignore_excludes_installed_files(self):
+        (self.root / ".gitignore").write_text("*.json\n*.md\n")
+        before = snapshot(self.root)
+        msg = self.refuses()
+        self.assertEqual(snapshot(self.root), before, "no debe escribir nada")
+        for rel in ("factory/config.json", ".claude/agents/intake.md"):
+            self.assertIn(rel, msg)
+        self.assertIn("--force", msg)
+
+    def test_dry_run_also_refuses(self):
+        (self.root / ".gitignore").write_text("*.json\n")
+        self.assertIn("factory/config.json", self.refuses("--dry-run"))
+
+    def test_force_installs_anyway_and_warns(self):
+        (self.root / ".gitignore").write_text("*.json\n*.md\n")
+        err = self.install_err("--force")
+        self.assertTrue((self.root / "factory/bin/job.py").is_file())
+        self.assertIn("factory/config.json", err)
+
+    def test_tracked_files_are_not_counted_as_excluded(self):
+        (self.root / "factory/bin").mkdir(parents=True)
+        (self.root / "factory/bin/job.py").write_text("# viejo\n")
+        (self.root / ".gitignore").write_text("factory/bin/job.py\n")
+        subprocess.run(["git", "-C", str(self.root), "add", "-f", "factory/bin/job.py"], check=True)
+        run("install", str(self.root), "--harness", "claude")  # no debe rechazar: ya está versionado
+        self.assertTrue((self.root / "factory/bin/job.py").is_file())
+
+    def test_an_uncheckable_gitignore_warns_and_skips(self):
+        (self.root / ".gitignore").write_text("*.json\n")
+        real = subprocess.run
+
+        def fake(cmd, *a, **k):
+            if "check-ignore" in cmd:
+                return subprocess.CompletedProcess(cmd, 128, "", "fatal")
+            return real(cmd, *a, **k)
+        with mock.patch.object(cli.subprocess, "run", fake):
+            err = self.install_err()
+        self.assertIn("no se pudo comprobar", err)
+        self.assertTrue((self.root / "factory/bin/job.py").is_file())
+
     def test_roundtrip_restores_exact_state(self):
         self.seed()
         before = snapshot(self.root)
