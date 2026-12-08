@@ -157,7 +157,7 @@ def launch(sp, template, root, dry, sf=None):
     print(f"  {sp['job']} · {sp['agent']} ({sp['model']}) exit={code}{cost}")
     if quota:  # fuera de _WRITE: quota-hit toma el candado de la fábrica y no debe bloquear a los demás hilos
         try:
-            key = str(Path(sp["output"]).relative_to(jd))
+            key = Path(sp["output"]).relative_to(jd).as_posix()
         except ValueError:
             key = sp["output"]
         r = subprocess.run([sys.executable, str(BIN / "job.py"), "quota-hit", sp["job"], "--output", key], cwd=str(root),

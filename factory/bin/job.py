@@ -1235,7 +1235,7 @@ def budget_check(job):
 
 def make_spawn(job, agent, output, contract, lines, model_alias=None, port=None, cwd=None):
     budget_check(job)
-    key = str(Path(output).relative_to(jdir(job)))
+    key = Path(output).relative_to(jdir(job)).as_posix()
     n = job["spawns"].get(key, 0) + 1
     limit = int(CFG.get("max_agent_retries", 2)) + 1
     if n > limit:
