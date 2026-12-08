@@ -246,7 +246,7 @@ def _install(root, chosen, dry, tx):
             try:
                 if not (link.exists() or link.is_symlink()):
                     tx.touch(rel)
-                    link.symlink_to(f"../../.agents/skills/{sk}")
+                    link.symlink_to(f"../../.agents/skills/{sk}", target_is_directory=True)  # sin esto, en Windows es un enlace de archivo y SKILL.md no resuelve
                 elif not link.is_symlink():
                     raise OSError  # copia de una instalación anterior: refrescar
             except OSError:  # Windows sin privilegio de symlink: copia
