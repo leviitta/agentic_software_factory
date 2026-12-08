@@ -246,14 +246,21 @@ def _install(root, chosen, dry, tx):
             try:
                 if not (link.exists() or link.is_symlink()):
                     tx.touch(rel)
-                    link.symlink_to(f"../../.agents/skills/{sk}")
+                    link.symlink_to(f"../../.agents/skills/{sk}", target_is_directory=True)
+                    if not (link / "SKILL.md").is_file():  # el enlace existe pero no resuelve (p. ej. Windows): usar la copia
+                        try:
+                            link.unlink()
+                        except OSError:
+                            link.rmdir()
+                        raise OSError
                 elif not link.is_symlink():
                     raise OSError  # copia de una instalación anterior: refrescar
-            except OSError:  # Windows sin privilegio de symlink: copia
-                if not any(r == rel for r, _ in tx.log):
+            except OSError:  # Windows sin privilegio de symlink, o con un enlace que no resuelve: copia
+                ours = prev is not None and rel in prev["owned"]  # copia que ya instalamos: se refresca en el sitio, sin respaldo
+                if not ours and not any(r == rel for r, _ in tx.log):
                     tx.touch(rel)
                 shutil.copytree(root / f".agents/skills/{sk}", link, dirs_exist_ok=True)
-                print(f"  (sin permiso para symlinks: {rel} es una copia; se refresca al reinstalar)")
+                print(f"  (sin symlinks utilizables: {rel} es una copia; se refresca al reinstalar)")
         frag = json.loads((root / "factory/hooks/claude-settings.fragment.json").read_text(encoding="utf-8"))
         p = root / ".claude/settings.json"
         cur = json.loads(p.read_text(encoding="utf-8")) if p.is_file() and p.read_text(encoding="utf-8").strip() else {}
