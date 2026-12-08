@@ -1,0 +1,38 @@
+# Registro de mediciones de la fábrica
+
+Resultados de la medición del Cambio 6 de [`docs/designs/fabrica-uso-real-riesgo-bajo.md`](../designs/fabrica-uso-real-riesgo-bajo.md). Los resultados crudos de `bench/results/` no se versionan: lo que importa se copia aquí.
+
+**Unidad de conteo:** una línea de `guard.log` con rol `reviewer` (agentes `reviewer-*`) o `approver`; cada línea cuenta, también las repetidas. Herramienta: `python bench/denials.py` (#38).
+**Meta del diseño:** ≤ 1 denegación en total por job (suma de `reviewer-*` y `approver`).
+
+## Línea base de proceso (antes del núcleo)
+
+*   **Fecha:** 2026-12-08
+*   **Fábrica:** `main` en `7770729` (sin cambios en `guard.py`, `safety.py`, `agents/claude` ni el flujo de revisión respecto de `c71ecf7`; solo difieren `job.py` y `run.py` en el modo `local`, `doctor` y la clave de spawn).
+*   **Comando:** `FACTORY_BENCH=1 FACTORY_BENCH_MAX_USD=5 python3 bench/run.py --only 01,02 --runs 2` (repo dorado `bench/golden/`, modelos `sonnet`, integraciones apagadas, `bash_allow` por defecto).
+*   **Costo medido:** 2,2697 USD (4 jobs; 0,30 a 0,71 USD cada uno).
+
+| Job | Estado final | reviewer-* | approver | Total | Otros roles |
+| --- | --- | --- | --- | --- | --- |
+| 01-normal-divide, run 1 | `merged` | 0 | 1 | 1 | 2 |
+| 01-normal-divide, run 2 | `merged` | 0 | 2 | 2 | 3 |
+| 02-normal-auth, run 1 | `needs-human` (`approval`) | 0 | 1 | 1 | 2 |
+| 02-normal-auth, run 2 | `needs-human` (`blocked`) | 0 | 0 | 0 | 1 |
+
+**Regla de las 4 denegaciones al aprobador (las 4 iguales):** `comando fuera de la lista de permitidos; permitido para approver: git diff *; git log *; git show *`, con el comando `git -C <worktree-del-job> diff main [--stat]`. Cero denegaciones a los revisores.
+
+### Lectura
+
+*   **Causa 1 confirmada para el aprobador.** Corre con `cwd=REPO` y `git diff` ahí no muestra el cambio del job, así que intenta `git -C <worktree> diff main` y el guard lo deniega. Lo intentó en 3 de los 3 jobs que llegaron a él. Es el defecto de `cwd=REPO` (`job.py`, spawn del aprobador) que el Cambio 1 resuelve inyectando el diff.
+*   **Causa 1 sin evidencia para los revisores** en este escenario: 0 denegaciones. Los diffs del banco son de unas pocas líneas y usan el `bash_allow` por defecto; no representan a ProyectoIS (que tiene `bash_allow` propio y diffs más grandes).
+*   **La meta «≤ 1 en total por job» no discrimina:** la línea base ya la cumple en 3 de 4 jobs, porque el aprobador se rinde tras 1 o 2 intentos. Que baje a ≤ 1 no probaría que el aprobador ve el diff. Una meta útil es **0 denegaciones del aprobador por `git -C`** tras el núcleo, además de verificar en su veredicto que cita el diff.
+*   **Un job (02, run 2) no llegó a revisión:** el `backend-implementer` quedó `BLOCKED`. No cuenta para revisores ni aprobador; es variación entre corridas y se anota (n = 1 por celda).
+*   **Otros roles (fuera del objetivo):** 8 denegaciones a implementadores y `spec-writer` por operadores de shell (`>`, `;`, `&`) y la opción `-1` de `git log`.
+
+## Después del núcleo
+
+Pendiente: repetir el mismo comando sobre la fábrica con el núcleo fusionado y comparar con la tabla de arriba.
+
+## Medida de detección (opcional, posterior)
+
+Pendiente: requiere el diff congelado de `local-5` (ver Open Questions del diseño).
