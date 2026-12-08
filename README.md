@@ -182,6 +182,7 @@ una instalación existente conserva su `config.json` y debe agregarlo a mano). D
   incluidos), la aprobación se descarta y el job vuelve a pedirla; mover la base sin tocar sus archivos no la invalida. Límites: la aprobación
   de un `approver` LLM no queda atada a un diff, y una aprobación anterior sin `diff_id` se acepta tal cual.
 
+- **Modo local: la base es la rama local.** Ningún paso hace `git fetch` ni usa `origin/<base>`, aunque exista un remoto `origin` (que puede no tener la rama base). Antes `job["base_ref"]` era `origin/<base>` si había remoto; los jobs en vuelo conservan ese valor y conviene terminarlos o rehacerlos al actualizar. Si usabas el modo `local` con `origin/main` como base, ya no se mezcla esa rama.
 - **Modo local: revisión y fast-forward.** Sin GitHub, cuando un job llega a `approve` la fábrica escribe `factory/jobs/<id>/review.md`
   (resumen del spec, `git diff --stat`, la gate con pasos, conteos, canario y holdout, costo medido y estimado, y el `diff_id`), aunque la
   política no exija una persona. La rama `factory/<id>` ya existe: revisa con `git diff <base>...factory/<id>` y aprueba con
