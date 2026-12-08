@@ -89,7 +89,12 @@ La revisión automática del piloto no detectó un defecto (`local-5`) y los apr
 ## Goals
 
 *   Los revisores y el aprobador de un job ven el mismo diff, calculado contra la base del job e inyectado completo en su prompt. Si el diff excede `review.diff_max_lines` (400 por defecto) o `review.diff_max_bytes` (40 000 por defecto; ambos supuestos), el job se estaciona en `needs-human` con `parked_kind=diff_size` y solo admite `job feedback`, `job reject` o `job resume` tras subir el tope.
-*   Meta de proceso, verificable: ≤ 1 denegación del guard por job para esos roles (líneas del `guard.log` del job con rol `reviewer-*` o `approver`, en total).
+*   Meta de proceso, verificable. Tras el núcleo, medida con el mismo comando de la línea base (Cambio 6):
+    1.  0 denegaciones del guard al aprobador por intentar leer el diff del job (`git -C <worktree> diff ...`).
+    2.  0 denegaciones a `reviewer-*` (se mantiene la línea base).
+    3.  El veredicto del aprobador nombra al menos un archivo del diff (se comprueba leyendo el veredicto de cada job).
+
+    La meta anterior, «≤ 1 denegación en total por job», se descartó con la línea base del 2026-12-08: la cumplían 3 de 4 jobs porque el aprobador se rinde tras 1 o 2 intentos, así que no mide si ve el diff. Detalle y datos en `docs/piloto/mejoras-fabrica.md`.
 *   «Riesgo bajo apto para uso real» es una regla de cuatro condiciones. Cada una tiene un mecanismo que la hace cumplir y la regla se declara para el modo `supervised`:
     1.  **Riesgo efectivo `low`.** `compute_route` lo calcula; la config de ProyectoIS fija `policy.human_approval.risks = ["medium", "high"]` (hoy el valor por defecto es solo `["high"]`, `config.json:198-200`), de modo que cualquier job que no sea `low` exige persona. En modo `autonomous` esta condición no opera (`job.py:417-418`).
     2.  **Sin superficies `auth`, `payments`, `ratelimit`, `infra` ni `data`**, declaradas u observadas. Hoy `human_approval.surfaces` solo lista `auth` y `payments`; `infra` y `data` suben el riesgo a `medium` pero no exigen persona. Se cumple agregando `ratelimit`, `infra` y `data` a `human_approval.surfaces` en la config del proyecto.
@@ -99,7 +104,7 @@ La revisión automática del piloto no detectó un defecto (`local-5`) y los apr
 *   El instalador da error, sin escribir nada, si el `.gitignore` del proyecto excluye archivos que va a instalar; con `--force` continúa y avisa. `job doctor` lo reporta como aviso.
 *   En modo `local`, ningún paso exige remoto ni hace `git fetch`.
 *   El tope por job de ProyectoIS queda en 5 USD, alineado con el valor por defecto. Que no exceda el tope diario es un supuesto de configuración, no se comprueba en `doctor`.
-*   Una medida de proceso obligatoria (denegaciones del guard en 2 jobs completos, ver Cambio 6) y, opcional y posterior, una medida de detección sobre un diff congelado repetido 20 veces antes y después del cambio. Sin la medida de detección la mejora de revisión no se verifica; se dice así.
+*   Una medida de proceso obligatoria (denegaciones del guard en los jobs del banco, línea base ya tomada, ver Cambio 6) y, opcional y posterior, una medida de detección sobre un diff congelado repetido 20 veces antes y después del cambio. Sin la medida de detección la mejora de revisión no se verifica; se dice así.
 
 ## Non-Goals
 
@@ -108,13 +113,13 @@ La revisión automática del piloto no detectó un defecto (`local-5`) y los apr
 *   Recortar el diff a un resumen cuando excede el tope, o entregarlo por un archivo aparte (`diff.patch`): descartados, ver Alternativas.
 *   Editar los perfiles de agentes (`agents/*`). El prompt que arma el orquestador trae el diff; los perfiles se tocan solo si la medida de proceso muestra que los agentes siguen ejecutando `git diff`.
 *   Un tope de archivos por job (`low_risk_max_files`) ni un mapa de topes por riesgo (`per_job_usd_by_risk`): ver Alternativas G y D.
-*   Un revisor ni un agente nuevo de revisión adversarial. Solo se añade una línea al prompt del revisor, y solo si se hace la medición opcional de detección y, tras el cambio 1, las denegaciones bajan a ≤ 1 por job pero la tasa de detección queda por debajo del umbral (< 70 %). Sin esa medición no hay disparador y no se construye. Esta es la única fuente del criterio.
+*   Un revisor ni un agente nuevo de revisión adversarial. Solo se añade una línea al prompt del revisor, y solo si se hace la medición opcional de detección y, tras el cambio 1, se cumple la meta de proceso (0 denegaciones del aprobador por `git -C`) pero la tasa de detección queda por debajo del umbral (< 70 %). Sin esa medición no hay disparador y no se construye. Esta es la única fuente del criterio.
 *   Medir el consumo de la ventana de Pro y llenar `safety.quota_patterns`; probar contra una suite real; reducir la divergencia entre pasadas. Son protocolo del siguiente piloto.
 *   Leer los `guard.log` del piloto (se borraron) y proteger la rama `main` de ProyectoIS (GitHub no lo permite en el plan gratuito de un repo privado): son contexto, no trabajo de este diseño.
 
 ## Open Questions
 
-*   **Clon del piloto**: `~/piloto/ProyectoIS` no existe en la máquina de esta sesión. Si no se recrea (rama `piloto/base`, tag, `checks.sh` ajustado, prueba oculta), la medida de proceso se hace en el repo de fixture de `bench/golden/`. ¿Cuál se usa?
+*   **Clon del piloto**: `~/piloto/ProyectoIS` no existe en la máquina de esta sesión. Ya no bloquea la línea base (se tomó con `bench/golden/`), pero sigue bloqueando los ítems 9 y 10 del plan, el diff congelado de `local-5` y la validación de los topes del diff con diffs reales. ¿Se recrea (rama `piloto/base`, tag, `checks.sh` ajustado, prueba oculta)?
 *   **Por qué el aprobador corre en `REPO`** (`job.py:1508`): ¿aislamiento deliberado, `integrity_ok` o `SPECIAL_ROLES` (`guard.py:46`)? Si es un descuido, pasar el worktree como `cwd` resolvería la mitad del problema (Alternativa H).
 *   **Topes del diff** (`review.diff_max_lines` = 400, `review.diff_max_bytes` = 40 000): son supuestos. Los jobs del piloto tuvieron 26 a 69 líneas de diff. Hay que confirmar con los diffs reales de ProyectoIS que no estacionan jobs legítimos.
 *   **`safety.quota_patterns`**: la revisión de la Etapa 5 no lo encontró en el checkout leído; no se verificó contra `c71ecf7`.
@@ -129,7 +134,7 @@ La revisión automática del piloto no detectó un defecto (`local-5`) y los apr
 
 *   **Given**: ProyectoIS con superficies mapeadas a `app/` (incluida `ratelimit`), `job doctor` con 0 errores, y un issue que agrega tests en `tests/`.
 *   **When**: el dueño corre `factory/bin/run --once` hasta el final.
-*   **Then**: revisores y aprobador reciben el diff en el prompt, `guard.log` registra ≤ 1 denegación para esos roles, el job no pide aprobación humana (riesgo `low`, solo `tests/`, sin superficies protegidas) y llega a `merged` con `checks.sh --full` en verde.
+*   **Then**: revisores y aprobador reciben el diff en el prompt, `guard.log` no registra denegaciones al aprobador por leer el diff ni a los revisores, el veredicto del aprobador nombra un archivo del diff, el job no pide aprobación humana (riesgo `low`, solo `tests/`, sin superficies protegidas) y llega a `merged` con `checks.sh --full` en verde.
 
 ### CUJ 2: Un cambio sobre un archivo sin clasificar exige aprobación humana
 
@@ -151,9 +156,9 @@ La revisión automática del piloto no detectó un defecto (`local-5`) y los apr
 
 ### CUJ 5: Medir denegaciones del guard antes del núcleo
 
-*   **Given**: la fábrica en `c71ecf7` y 2 jobs completos de ProyectoIS (o del fixture de `bench/golden/`).
+*   **Given**: la fábrica en `main` (`7770729`, igual a `c71ecf7` en guard, perfiles y flujo de revisión) y las tareas 01 y 02 de `bench/golden/`, 2 corridas cada una (4 jobs).
 *   **When**: se corren y se lee `guard.log` de cada uno.
-*   **Then**: queda anotado cuántas denegaciones recibió cada rol y por qué regla; eso confirma o descarta la causa 1 antes de fusionar el núcleo.
+*   **Then**: `python bench/denials.py` anota cuántas denegaciones recibió cada rol y por qué regla. **Hecho el 2026-12-08** (`docs/piloto/mejoras-fabrica.md`): 0 a los revisores y 4 al aprobador, todas `git -C <worktree> diff main`; la causa 1 queda confirmada para el aprobador.
 
 ### CUJ 6: Medir si el diff inyectado sirvió (opcional, posterior)
 
@@ -236,7 +241,9 @@ job (orquestador), al entrar en la etapa de revisión
 ### Cambio 6: medición
 
 *   **Qué:** dos medidas, una obligatoria y una opcional, con umbrales fijados antes de empezar.
-*   **Medida de proceso (obligatoria):** 2 jobs completos, antes (línea base en `c71ecf7`, fábrica sin cambios) y después de fusionar el núcleo (los mismos 2 jobs); se cuentan las denegaciones del guard por rol y por regla en `guard.log`. Sustituye la lectura de los `guard.log` del piloto, que se borraron, y confirma o descarta la causa 1. La meta de ≤ 1 denegación por job se verifica en la segunda corrida. Si la línea base muestra 0 denegaciones, la causa 1 queda refutada: el núcleo sigue igual, porque el aprobador no ve el diff por `cwd=REPO`, y se reabre el diagnóstico de qué más falló.
+*   **Medida de proceso (obligatoria):** `FACTORY_BENCH=1 python3 bench/run.py --only 01,02 --runs 2` antes y después de fusionar el núcleo, contada con `python bench/denials.py` (denegaciones por rol y regla en `guard.log`). Sustituye la lectura de los `guard.log` del piloto, que se borraron.
+    *   **Línea base (hecha, 2026-12-08, `main` en `7770729`, 2,27 USD):** 0 denegaciones a revisores y 4 al aprobador, todas `git -C <worktree> diff main [--stat]` en los 3 jobs que llegaron a él. Causa 1 confirmada para el aprobador (corre con `cwd=REPO` y no ve el diff); sin evidencia para los revisores con diffs diminutos y el `bash_allow` por defecto. Un job no llegó a revisión (implementador `BLOCKED`).
+    *   **Tras el núcleo:** se cumple la meta de proceso de Goals (0 denegaciones del aprobador por `git -C`, 0 a revisores, veredicto que nombra un archivo del diff). Si el aprobador sigue recibiendo denegaciones, el diff inyectado no le llega y se reabre el diseño.
 *   **Medida de detección (opcional y posterior; no condiciona la fusión del núcleo):** se toma el diff de `local-5` y se lanzan 20 veces solo el revisor y el aprobador, antes y después del cambio 1. Detección = veredicto `CHANGES` o `ESCALATE` cuyo texto señala que `TRUSTED_PROXY_COUNT` vacío o inválido rompe las peticiones, no una mención incidental del nombre. Umbrales (supuestos a calibrar): línea base ≤ 50 %; éxito = subir al menos 30 puntos y llegar a ≥ 70 %. Con 20 repeticiones por brazo la diferencia no es concluyente por sí sola: es una señal de seguir o no. Costo ≈ 7,7 USD, extrapolado de la calibración (20 × 2 × (0,124 + 0,068)); un diff de 400 líneas puede costar más por spawn.
 *   **Prueba oculta de ProyectoIS:** `factory/holdout/test_proxy_count.py` sirve para jobs completos: falla si el código fusionado lanza `ValueError` con `TRUSTED_PROXY_COUNT` vacío o inválido.
 *   **Falla cuando:** el diff de `local-5` no se conserva (hay que reconstruirlo, ver Open Questions), o la línea base ya detecta el defecto en > 50 %: se cambia el caso de prueba.
@@ -341,10 +348,10 @@ Etiquetas de PR: `[PR núcleo]` (cambios 1 y 2), `[PR Cambio 3]`, `[PR Cambio 4]
 
 Orden:
 
-1.  (a) Obligatoria: medida de proceso, línea base: 2 jobs completos con la fábrica sin cambios, en un clon recreado de ProyectoIS o en el repo de fixture de `bench/golden/`.
+1.  (a) **Hecha (2026-12-08):** medida de proceso, línea base, con el banco `bench/golden/` (4 jobs, `main` en `7770729`); resultado en `docs/piloto/mejoras-fabrica.md` (#39), herramienta `bench/denials.py` (#38). Un clon de ProyectoIS ya no la bloquea.
 2.  (b) `[PR Cambio 4]` (prerrequisito del núcleo en modo `local`) y, sin orden entre sí, `[PR Cambio 3]`. `[PR Cambio 5]` queda bloqueado hasta recrear el clon.
 3.  (c) `[PR núcleo]`, que no espera a la medición de detección.
-4.  (d) Obligatoria: la misma medida de proceso tras fusionar el núcleo; ahí se verifica ≤ 1 denegación en total por job (suma de `reviewer-*` y `approver`).
+4.  (d) Obligatoria: la misma medida de proceso tras fusionar el núcleo; ahí se verifica la meta de proceso (0 denegaciones del aprobador por `git -C`, 0 a revisores, veredicto que nombra un archivo del diff).
 5.  (e) Opcional: la medición de detección del cambio 6, que decide si se reabren el guard o la revisión adversarial, no si el núcleo se fusiona.
 
 ### Target Files to Create/Modify
@@ -412,7 +419,7 @@ Orden:
 *   **Type / Scope**: Protocolo del piloto.
 *   **Proposed Changes**: Sección «Segundo piloto»: protocolo de medición (repeticiones, umbrales, diff congelado, prueba oculta), cuota de Pro, divergencia entre pasadas y suite real de ProyectoIS, más glosario (G3 a G6, pasada, ronda, spawn, `local-5`).
 
-#### 8. `docs/piloto/mejoras-fabrica.md` (Create)
+#### 8. `docs/piloto/mejoras-fabrica.md` (Create; creado en #39 con la línea base)
 
 *   **Type / Scope**: Registro de resultados.
 *   **Proposed Changes**: Plantilla para anotar línea base y medición posterior (repeticiones, detecciones, denegaciones por rol y regla, USD, sha de la fábrica).
@@ -448,7 +455,7 @@ Orden:
 *   **Unit Tests**: `python3 factory/tests/test_factory.py`, `python3 tests/test_installer.py` y `python3 bench/test_guard.py`.
 *   **Static Analysis & Linting**: `factory/bin/selftest` (ejecuta `test_factory.py`): todas las pruebas pasan, incluidas las nuevas; y `job doctor` con 0 errores en un proyecto de fixture.
 *   **Test Coverage Requirement**: cada cambio con código (1, 2, 3 y 4, incluida la parte `doctor` del 3) tiene al menos una prueba que falla antes y pasa después, de las listadas en los ítems 4 y 5. El Cambio 5 es solo config; su verificación con `job doctor` en 0 errores sobre la config de ProyectoIS está bloqueada junto con el ítem 9. El Cambio 6 es la medición y su resultado es la verificación.
-*   **E2E/Integration**: (1) medida de proceso, línea base: 2 jobs completos en `c71ecf7`, con denegaciones por rol y regla; (2) la misma medida tras fusionar el núcleo, donde se verifica ≤ 1 denegación en total por job (suma de `reviewer-*` y `approver`); (3) detección (opcional): ver Cambio 6 (umbrales y criterio).
+*   **E2E/Integration**: (1) medida de proceso, línea base: hecha (4 jobs del banco en `main` `7770729`, denegaciones por rol y regla con `bench/denials.py`); (2) la misma medida tras fusionar el núcleo, donde se verifica la meta de proceso (0 denegaciones del aprobador por `git -C`, 0 a revisores, veredicto que nombra un archivo del diff); (3) detección (opcional): ver Cambio 6 (umbrales y criterio).
 
 --------------------------------------------------------------------------------
 
