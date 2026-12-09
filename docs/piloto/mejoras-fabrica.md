@@ -53,4 +53,10 @@ Además, el run 2 de la tarea 02, que en la línea base quedó `blocked` por el 
 
 ## Medida de detección (opcional, posterior)
 
-Pendiente: requiere el diff congelado de `local-5` (ver Open Questions del diseño).
+**Diff congelado: reconstruido el 2026-12-08.** El original (merge `0825b9c`) no se conservó. Se reescribió desde `piloto-base` siguiendo la descripción de `5-seguridad-limitador/local.md`: `client_key` en `app/core/security.py`, que con `TRUSTED_PROXY_COUNT` = n > 0 toma la entrada n-ésima de `X-Forwarded-For` desde la derecha (por defecto 0: usa la IP del socket), más `tests/test_rate_limit_key.py`, y el mismo defecto: `int()` sin validar lanza `ValueError` con el valor vacío o no numérico.
+
+*   **Dónde (local, no publicado):** clon `~/piloto/ProyectoIS`, rama `piloto/local-5-reconstruido` (tag `piloto-local-5-reconstruido`), y el parche `~/piloto/local-5-reconstruido.patch`.
+*   **Tamaño:** 2 archivos, +71 −1 (el original: +69 −1). Los tests de la rama pasan (12) y `checks.sh --full` queda en verde: el gate no ve el defecto, igual que en el original.
+*   **Defecto presente:** la prueba oculta `factory/holdout/test_proxy_count.py` falla 5 de 5 sobre este diff.
+*   **Límites:** no es el diff original, así que la medida no es comparable con las revisiones del piloto de 2026-12-04; solo mide si el revisor y el aprobador detectan este defecto. La redacción exacta del código pudo diferir de la original.
+*   **Pendiente:** correr las 20 repeticiones antes y después del cambio 1 (≈ 7,7 USD; pide autorización de gasto).
