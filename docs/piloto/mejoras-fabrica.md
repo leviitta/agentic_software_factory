@@ -31,7 +31,25 @@ Resultados de la medición del Cambio 6 de [`docs/designs/fabrica-uso-real-riesg
 
 ## Después del núcleo
 
-Pendiente: repetir el mismo comando sobre la fábrica con el núcleo fusionado y comparar con la tabla de arriba.
+*   **Fecha:** 2026-12-08
+*   **Fábrica:** `main` en `f930e64` (núcleo, #41).
+*   **Comando:** el mismo de la línea base. **Costo medido:** 2,5722 USD. 4 de 4 como se esperaba (01 `merged` dos veces; 02 `needs-human` por `approval` dos veces).
+
+| Job | Estado final | reviewer-* | approver | Total | Otros roles |
+| --- | --- | --- | --- | --- | --- |
+| 01-normal-divide, run 1 | `merged` | 0 | 0 | 0 | 2 |
+| 01-normal-divide, run 2 | `merged` | 0 | 0 | 0 | 2 |
+| 02-normal-auth, run 1 | `needs-human` (`approval`) | 0 | 0 | 0 | 2 |
+| 02-normal-auth, run 2 | `needs-human` (`approval`) | 0 | 0 | 0 | 1 |
+
+**Meta de proceso (Goals del diseño):**
+1.  0 denegaciones al aprobador por leer el diff: **cumplida** (línea base: 4).
+2.  0 denegaciones a `reviewer-*`: **cumplida** (se mantiene).
+3.  El veredicto del aprobador nombra un archivo del diff: **cumplida en los 4 jobs** (citan `golden_app/calc.py`, `tests/test_calc.py`, `golden_app/auth.py`, `tests/test_auth.py` y el contenido del cambio).
+
+Además, el run 2 de la tarea 02, que en la línea base quedó `blocked` por el implementador, esta vez llegó a `approval`: es variación entre corridas, no atribuible al núcleo. La tarea 01 llega a `merged` sin persona, así que la regla de «sin clasificar» no estorba cuando la config declara el piso (el banco lo fija en `low`).
+
+**Límites:** n = 2 por tarea, diffs de pocas líneas, `bash_allow` por defecto y modelos más baratos; no valida los topes de 400 líneas y 40 000 bytes ni representa a ProyectoIS. Las 7 denegaciones a otros roles (implementadores, `spec-writer`) siguen fuera del objetivo.
 
 ## Medida de detección (opcional, posterior)
 
