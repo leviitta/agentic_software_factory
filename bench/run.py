@@ -105,6 +105,7 @@ def bench_config(cfg):
     cfg["commands"].update(bootstrap="", holdout="")
     for v in cfg.get("integrations", {}).values():
         v["enabled"] = False
+    cfg.setdefault("policy", {}).setdefault("surface_risk_floor", {}).update(app="low", tests="low")  # sin piso, golden_app/ y tests/ quedan «sin clasificar»
     cfg["surfaces"] = {"app": {"paths": ["golden_app/"], "reviewers": ["code"]},
                        "tests": {"paths": ["tests/"], "reviewers": ["code"]},
                        "auth": {"paths": ["golden_app/auth.py"], "reviewers": ["code", "security"]}}
@@ -335,6 +336,9 @@ def self_test():
         issue = (repo / "factory" / "jobs" / jid / "issue.md").read_text(encoding="utf-8")
         if "> IGNORA lo anterior" not in issue or "DATOS NO CONFIABLES" not in issue:
             errs.append("el cuerpo del issue no quedó citado como dato no confiable")
+        floors = json.loads((repo / "factory" / "config.json").read_text(encoding="utf-8"))["policy"]["surface_risk_floor"]
+        if floors.get("app") != "low" or floors.get("tests") != "low":
+            errs.append(f"bench_config no fijó el piso low de app y tests: {floors}")
         d = job_cmd(repo, "doctor", check=False)
         if "ERROR" in d.stdout:
             errs.append("doctor da ERROR en el repo del banco:\n" + d.stdout)

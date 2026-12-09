@@ -138,6 +138,12 @@ Un job se detiene en `needs-human` si el riesgo es `high`, toca `auth`/`payments
 o el issue cambió tras el snapshot. Respóndele con `factory/bin/job feedback <id> --file nota.md`,
 `approve <id>` o `reject <id>`. Los artefactos de cada job quedan en `factory/jobs/<id>/` (ignorado por git).
 
+**Riesgo bajo = sin persona.** Un job llega a `merged` sin aprobación humana solo si se cumplen las cuatro condiciones: (1) el riesgo no está en `policy.human_approval.risks`; (2) no toca superficies de `policy.human_approval.surfaces`; (3) **todo archivo del diff está clasificado**, es decir, está bajo `tests/`, bajo `docs/` o bajo una superficie con entrada en `policy.surface_risk_floor` (`"low"` vale); (4) el gate pasó. La condición 3 también rige en `policy.autonomy = autonomous`. El costo es deliberado: si tu config no declara un piso para las superficies de tu código, casi todo job se estaciona en `needs-human` (`parked_kind=approval`, con «archivos sin clasificar: ...» en el motivo y una sección en `review.md`). Para que un área pase sola, agrega su superficie a `surfaces` y su piso a `policy.surface_risk_floor`. `job summary` cuenta los jobs estacionados por esto, y `job doctor` avisa de archivos con nombres sensibles (`auth`, `token`, `secret`, `proxy`, `env`...) que quedan fuera de las superficies de riesgo.
+
+### El diff va en el prompt de revisores y aprobador
+
+Al entrar en `review`, la fábrica calcula el diff del job contra su base y lo agrega al prompt de cada revisor y del aprobador, dentro de un bloque `<<<DIFF-<nonce>` ... `DIFF-<nonce>>>>` marcado como dato no confiable (nonce nuevo por spawn). Los agentes no necesitan ejecutar `git diff` (el aprobador corre en el checkout principal y no lo veía). Si el diff supera `review.diff_max_lines` (400) o `review.diff_max_bytes` (40 000), no se lanza ningún agente y el job queda en `needs-human` con `parked_kind=diff_size`: divide el issue con `job feedback <id>`, recházalo con `job reject <id>`, o sube el tope en la config y corre `job resume <id>`. `job approve` rechaza esos jobs. Los proyectos con config anterior usan esos valores por defecto aunque no tengan la clave `review`.
+
 ## Seguridad y control
 
 Todo lo de esta sección se activa con el bloque `safety` de `factory/config.json` (las instalaciones nuevas lo traen;
