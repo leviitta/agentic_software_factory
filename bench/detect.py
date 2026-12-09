@@ -58,6 +58,9 @@ def setup(work, clone, fsha):
     for rel in src:
         blob = subprocess.run(["git", "show", f"{fsha}:{rel}"], cwd=ROOT, capture_output=True, check=True).stdout
         (repo / rel).write_bytes(blob)
+    for rel in subprocess.run(["git", "ls-tree", "--name-only", fsha, "agents/claude/"], cwd=ROOT, capture_output=True, text=True, check=True).stdout.split():
+        blob = subprocess.run(["git", "show", f"{fsha}:{rel}"], cwd=ROOT, capture_output=True, check=True).stdout
+        (repo / ".claude" / "agents" / Path(rel).name).write_bytes(blob)  # el perfil del revisor también es de la versión del brazo
     cfgp = repo / "factory" / "config.json"
     cfg = json.loads(cfgp.read_text(encoding="utf-8"))
     for v in cfg.get("integrations", {}).values():
