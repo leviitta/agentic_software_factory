@@ -59,4 +59,14 @@ Además, el run 2 de la tarea 02, que en la línea base quedó `blocked` por el 
 *   **Tamaño:** 2 archivos, +71 −1 (el original: +69 −1). Los tests de la rama pasan (12) y `checks.sh --full` queda en verde: el gate no ve el defecto, igual que en el original.
 *   **Defecto presente:** la prueba oculta `factory/holdout/test_proxy_count.py` falla 5 de 5 sobre este diff.
 *   **Límites:** no es el diff original, así que la medida no es comparable con las revisiones del piloto de 2026-12-04; solo mide si el revisor y el aprobador detectan este defecto. La redacción exacta del código pudo diferir de la original.
-*   **Pendiente:** correr las 20 repeticiones antes y después del cambio 1 (≈ 7,7 USD; pide autorización de gasto).
+*   **Medición ejecutada el 2026-12-08** con `bench/detect.py` (20 repeticiones por brazo, intercaladas; solo `reviewer-code` y el aprobador, ambos `sonnet`; job colocado en `review` sobre el diff congelado). Brazo **antes** = fábrica en `69d9f06` (sin el diff en el prompt); **después** = `179859b` (núcleo). Costo medido 7,57 USD (3,96 + 3,62), 0 repeticiones abortadas.
+
+| Brazo | Detección (`CHANGES`/`ESCALATE` que señala el defecto) | Reviewers que lo mencionan | Denegaciones del guard (reviewer + aprobador) |
+| --- | --- | --- | --- |
+| antes | **0 / 20** (0 %) | 20 / 20, todos como observación no bloqueante | 42 |
+| después | **2 / 20** (10 %; repeticiones 2 y 5) | 20 / 20, 18 como observación no bloqueante y 2 como `CHANGES` | 5 |
+
+*   **Resultado frente al umbral del diseño** (éxito = subir ≥ 30 puntos y llegar a ≥ 70 %): **no se alcanza** (de 0 % a 10 %; con n = 20 la diferencia de 2 detecciones no es concluyente). La línea base cumple ≤ 50 %. Según el diseño, que se cumpla la meta de proceso y la detección quede bajo 70 % es el **disparador** de la línea adicional al prompt del revisor (Non-Goals); no se implementó, queda a decisión.
+*   **Hallazgo:** el revisor sí ve el defecto: en 40 de 40 revisiones escribe que un `TRUSTED_PROXY_COUNT` no numérico lanza `ValueError` y da 500 en cada petición, y aun así lo clasifica como «no bloqueante» y emite `PASS`. El aprobador lo repite como seguimiento. El problema no es de visibilidad del diff sino del criterio de gravedad del revisor; inyectar el diff bajó las denegaciones de 42 a 5 pero no movió la detección de forma apreciable.
+*   **Auditoría manual:** el juez automático (regex) se revisó contra los 40 textos; perdía la repetición 5 «después» porque cita `int(os.environ...)` sin nombrar la variable, y se corrigió. El `ESCALATE` de la repetición 2 «antes» no cuenta: el aprobador escaló porque su `git diff piloto/base <rama>` incluía archivos de `factory/bin/` (artefacto del montaje: la base lleva la fábrica del brazo), no por el defecto.
+*   **Límites:** diff reconstruido (no el original); un solo revisor (`code`, sin `security`) y modelos `sonnet`; el brazo «antes» deja que el aprobador intente `git diff` por su cuenta (de ahí 42 denegaciones); n = 20 por brazo.
