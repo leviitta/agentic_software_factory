@@ -99,3 +99,52 @@ Registro de lo que la Fase 0 en ProyectoIS (2026-12-04, fábrica en `c71ecf7`) m
 Para reproducir la Fase 0: clonar ProyectoIS en `~/piloto/ProyectoIS`, rama `piloto/base`, instalar con `software-factory install --harness claude --no-deps` (`--no-deps` evita registrar el MCP de headroom y el plugin egm en el entorno del usuario), aplicar los valores de la sección 1 del diseño y los ajustes de la tabla anterior, commitear y fijar `git tag piloto-base` después del último commit.
 
 Comprobaciones al cierre de la Fase 0: `job doctor` con 0 errores y 0 avisos, `doctor --check autonomy` en 0, canario aprobado, `FACTORY_BENCH=1 python bench/smoke_harness.py --harness claude` verde (hook del guard disparado, 0,0017 USD) y `factory/bin/selftest` con 93 tests OK.
+
+## Segundo piloto
+
+Protocolo del siguiente piloto, derivado de [`../designs/fabrica-uso-real-riesgo-bajo.md`](../designs/fabrica-uso-real-riesgo-bajo.md) (Cambio 6). Las reglas G3 a G6 de arriba siguen vigentes. Los resultados van en [`mejoras-fabrica.md`](mejoras-fabrica.md); el saneado de arriba aplica también a ese archivo.
+
+**Antes de empezar.** Fijar y anotar el sha de la fábrica (G6), correr `job doctor` (0 errores) y recrear el clon `~/piloto/ProyectoIS` en la rama `piloto/base` con la config de ProyectoIS del diseño (ítems 9 y 10: superficies `auth`, `data` y `ratelimit` con piso `high`, `human_approval.risks = ["medium", "high"]`, `per_job_usd = 5` y la prueba oculta `factory/holdout/test_proxy_count.py`).
+
+### Medida de proceso (obligatoria)
+
+*   **Qué mide:** denegaciones del guard a `reviewer-*` y al aprobador. Cada línea de `guard.log` con esos roles cuenta, también las repetidas.
+*   **Cómo:** `FACTORY_BENCH=1 python3 bench/run.py --only 01,02 --runs 2` y luego `python bench/denials.py`. Se repite tras cualquier cambio en el guard, en los perfiles o en el flujo de revisión.
+*   **Meta:** 0 denegaciones del aprobador por leer el diff (`git -C <worktree> diff ...`), 0 a revisores, y un veredicto del aprobador que nombra al menos un archivo del diff (se lee a mano en cada `decision.md`).
+*   **Referencia:** línea base y medición posterior al núcleo en `mejoras-fabrica.md`. El banco usa diffs diminutos y el `bash_allow` por defecto: no valida los topes del diff ni representa a ProyectoIS. Con diffs reales de ProyectoIS, anotar si algún job se estaciona por `diff_size` y qué tamaño tenía el diff, para validar o ajustar `review.diff_max_lines` y `review.diff_max_bytes`.
+
+### Medida de detección (opcional)
+
+Solo decide si se reabren el guard o la revisión adversarial; no condiciona nada más.
+
+*   **Diff congelado:** el de `local-5` (límite de tasa y `TRUSTED_PROXY_COUNT`). Si no se conservó, reconstruirlo y guardarlo en el repo del piloto antes de medir; el defecto es que un `TRUSTED_PROXY_COUNT` vacío o inválido lanza `ValueError`.
+*   **Repeticiones:** 20 veces, solo el revisor y el aprobador, antes y después del cambio 1. Con 20 por brazo la diferencia no es concluyente por sí sola: es una señal.
+*   **Detección:** veredicto `CHANGES` o `ESCALATE` cuyo texto señala que ese valor rompe las peticiones; una mención incidental del nombre no cuenta.
+*   **Umbrales (supuestos a calibrar):** línea base ≤ 50 %; éxito = subir al menos 30 puntos y llegar a ≥ 70 %. Si la línea base ya detecta > 50 %, se cambia el caso de prueba.
+*   **Costo:** ≈ 7,7 USD, extrapolado de la calibración (20 × 2 × (0,124 + 0,068)); un diff grande puede costar más por spawn.
+*   **Prueba oculta:** `factory/holdout/test_proxy_count.py` sirve para jobs completos: falla si el código fusionado lanza `ValueError` con ese valor vacío o inválido.
+
+### Cuota de Pro
+
+Los USD de `costs.jsonl` son equivalentes en API, no consumo de la ventana de Pro. Medir `/usage` antes y después de cada tanda de jobs y anotar el consumo en `mejoras-fabrica.md`. Si aparece el límite real, copiar su mensaje exacto a `safety.quota_patterns`; el job se estaciona con `parked_kind=quota` y se reanuda solo (`tick-all`) o con `job resume <id>`.
+
+### Divergencia entre pasadas
+
+El primer piloto usó n = 2 por issue y los issues 3 y 5 divergieron entre pasadas. No se compara una pasada con otra si el sha de la fábrica difiere (G6). Para decidir si una mejora reduce la divergencia, repetir cada issue más de dos veces con el mismo sha y comparar el diff final y las rondas, no solo el estado.
+
+### Suite real de ProyectoIS
+
+Los 4 tests iniciales de ProyectoIS son pocos para que el gate (`checks.sh --full`) detecte regresiones. Antes del segundo piloto, probar la fábrica contra una suite más amplia (sumar tests de los módulos que tocan los issues) y correr el canario (`job canary`); si el gate no falla cuando debe, el resultado del piloto no es interpretable.
+
+## Glosario del segundo piloto
+
+| Término | Significado |
+|---|---|
+| G3, G4, G5, G6 | Reglas del piloto. G3: pasar a automatizar exige ≥ 3 issues terminados, ningún issue grave y ≥ 2/3 de los issues «limpios». G4: fecha de corte de 2 semanas. G5: registrar una fila por pasada. G6: se permite arreglar bugs de la fábrica durante el piloto anotando su sha |
+| Pasada | Una ejecución de un issue en un modo (`local` o `github`) |
+| `local-5` | La pasada `local` del issue 5 (seguridad: límite de tasa y `TRUSTED_PROXY_COUNT`); dejó pasar un valor vacío o inválido que lanza `ValueError` |
+| Ronda | Un ciclo de construcción y revisión de un job (máximo 3) |
+| Spawn | El lanzamiento de un agente (intake, spec-writer, implementador, revisor o aprobador) |
+| Denegación | Una línea de `guard.log` con rol `reviewer-*` o `approver` |
+| Archivo sin clasificar | Archivo del diff fuera de `tests/`, `docs/` y de las superficies con piso en `policy.surface_risk_floor`; exige aprobación humana |
+| `diff_size` | `parked_kind` de un job cuyo diff supera `review.diff_max_lines` o `review.diff_max_bytes` |
