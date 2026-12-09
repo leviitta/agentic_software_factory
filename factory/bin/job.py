@@ -2414,7 +2414,7 @@ def cmd_doctor(args):
                for n, sp in c.get("surfaces", {}).items()}
     floored = [p for n, f in c.get("policy", {}).get("surface_risk_floor", {}).items() if f in ("medium", "high")
                for p in c.get("surfaces", {}).get(n, {}).get("paths", [])]
-    sens = [f for f in tracked if not path_under(f, "tests") and not path_under(f, "docs") and not any(path_under(f, p) for p in floored)
+    sens = [f for f in tracked if not path_under(f, "tests") and not path_under(f, "docs") and not any(path_under(f, p) for p in floored + c.get("protected_paths", []))
             and any(t in SENSITIVE_WORDS for seg in f.lower().split("/") for t in re.split(r"[^a-z0-9]+", seg))]
     if sens:
         warns.append("archivo sensible fuera de superficies de riesgo: " + ", ".join(sens[:10]) + (f" y {len(sens) - 10} más" if len(sens) > 10 else ""))

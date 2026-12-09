@@ -1820,14 +1820,14 @@ class UnclassifiedFilesTests(unittest.TestCase):
 
     def test_doctor_warns_about_sensitive_names_outside_risk_surfaces(self):
         f = Factory(self.tmp)
-        for name in ("app/security.py", "app/generate.py", "tests/test_auth.py", "docs/token.md", "src/auth/login.py"):
+        for name in ("app/security.py", "app/generate.py", "tests/test_auth.py", "docs/token.md", "src/auth/login.py", ".claude/agents/reviewer-security.md"):
             (f.repo / name).parent.mkdir(parents=True, exist_ok=True)
             (f.repo / name).write_text("x\n")
         sh(["git", "add", "-A"], f.repo, env=f.env)
         d = f.job("doctor", check=False)
         warn = next((l for l in d.stdout.splitlines() if "archivo sensible fuera de superficies de riesgo" in l), "")
         self.assertIn("app/security.py", warn)
-        for ok in ("generate.py", "tests/test_auth.py", "docs/token.md", "src/auth/login.py"):
+        for ok in ("generate.py", "tests/test_auth.py", "docs/token.md", "src/auth/login.py", "reviewer-security.md"):
             self.assertNotIn(ok, warn)
         self.assertNotIn("ERROR: archivo sensible", d.stdout, "es un aviso, no un error")
         with tempfile.TemporaryDirectory() as t:
