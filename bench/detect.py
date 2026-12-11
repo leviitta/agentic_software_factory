@@ -183,14 +183,16 @@ def main(argv=None):
     a = ap.parse_args(argv)
     if a.self_test:
         sys.exit(self_test())
-    if not (a.before and a.after):
-        sys.exit("ERROR: --before y --after (sha de la fábrica) son obligatorios")
+    if not (a.before or a.after):
+        sys.exit("ERROR: indica --before y/o --after (sha de la fábrica); con uno solo corre solo ese brazo")
     C.require_bench()
     budget = C.Budget(float(os.environ.get("FACTORY_BENCH_MAX_USD", "12")))
     stamp = datetime.now().strftime("%Y%m%dT%H%M%S")
     out, results = C.RESULTS / f"detect-{stamp}.json", []
     for n in range(a.reps):
         for arm, fsha in (("before", a.before), ("after", a.after)):
+            if not fsha:
+                continue
             print(f"==> {arm} rep {n + 1}/{a.reps} · gastado {budget.spent:.3f} USD", flush=True)
             r = rep(arm, fsha, a.clone, budget, a.timeout, a.max_iter, None, tuple(a.reviewers.split(",")))
             r["rep"] = n + 1

@@ -87,3 +87,17 @@ Disparador del diseño: se añadió a `reviewer-code` «un valor de entorno o de
 *   **Hallazgo de cuota:** la fábrica trató el 429 como `blocked` tras 3 intentos y no como cuota, porque `safety.quota_patterns` viene vacío por defecto. El mensaje real (`You've hit your 5-hour limit`) ya se conoce; ver el protocolo de cuota de `docs/piloto/README.md`.
 *   **Costo total de la medición de la línea:** 3,86 (detección) + 2,52 (banco) = 6,38 USD, más 0,32 USD de las repeticiones cortadas por la cuota.
 *   **Decisión pendiente:** la línea sola no mueve la detección. Opciones: quitarla, o probar una redacción que obligue a ejecutar el caso (por ejemplo, exigir al revisor que escriba la entrada inválida concreta y su efecto antes de decidir `PASS`), o asignar el criterio al revisor de seguridad en lugar del de código.
+
+### Criterio en el revisor de seguridad (2026-12-10)
+
+Se quitó la línea de `reviewer-code` y se puso en `reviewer-security`, que además debe nombrar la entrada inválida que probó antes de dar `PASS` (#50, fábrica en `5b6ca54`). Se midió con `bench/detect.py --reviewers code,security`: el job lleva los dos revisores y cuenta como detección el `CHANGES` de cualquiera de ellos.
+
+| Brazo | Muestras válidas | Detección | `CHANGES` (code / security) |
+| --- | --- | --- | --- |
+| núcleo + criterio en seguridad (`5b6ca54`) | 17 | **0 / 17** | 0 / 0 |
+
+*   **No funcionó:** los 17 veredictos de ambos revisores fueron `PASS` y los 17 del aprobador `APPROVE`. El revisor de seguridad sí menciona el defecto, pero como «nota menor, no bloqueante» («falla cerrado, pero conviene validarlo al arrancar»): racionaliza que un 500 en cada petición es un modo de fallo seguro. Dos reformulaciones del prompt (en `code` y en `security`, 0/17 y 1/20) no cambian ese criterio.
+*   **Muestras:** las repeticiones 18 a 20 no se ejecutaron porque el tope de gasto de la corrida (5,5 USD) se alcanzó antes; son 17 válidas, no 20. Costo 5,31 USD. Banco 01 y 02 con este cambio: 4/4 como se esperaba (2,46 USD), sin falsos positivos.
+*   **Conclusión:** la detección de este defecto no se resuelve con el texto del prompt. Lo que sí lo detecta es determinista: la prueba oculta `factory/holdout/test_proxy_count.py`, que falla 5 de 5 sobre el diff y que el gate corre aparte. El defecto es de los que una revisión por LLM trata como estilo; hay que cubrirlo con una prueba, no con otra frase.
+*   **Pendiente (decisión):** las dos líneas del prompt (en `reviewer-security`; la de `reviewer-code` ya se quitó) no aportan; se pueden retirar para no cargar el prompt. Total gastado en medir prompts: ≈ 19 USD (7,57 + 6,38 + 7,8).
+
