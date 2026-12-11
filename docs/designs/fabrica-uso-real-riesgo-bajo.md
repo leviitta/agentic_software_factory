@@ -1,7 +1,7 @@
 # Fábrica lista para uso real de riesgo bajo
 
 *   **Author:** leviitta
-*   **Status:** Draft
+*   **Status:** Implementado (núcleo y cambios 3 y 4) y medido; ítems pendientes en Open Questions
 *   **Date:** 2026-12-04
 
 --------------------------------------------------------------------------------
@@ -113,13 +113,13 @@ La revisión automática del piloto no detectó un defecto (`local-5`) y los apr
 *   Recortar el diff a un resumen cuando excede el tope, o entregarlo por un archivo aparte (`diff.patch`): descartados, ver Alternativas.
 *   Editar los perfiles de agentes (`agents/*`). El prompt que arma el orquestador trae el diff; los perfiles se tocan solo si la medida de proceso muestra que los agentes siguen ejecutando `git diff`.
 *   Un tope de archivos por job (`low_risk_max_files`) ni un mapa de topes por riesgo (`per_job_usd_by_risk`): ver Alternativas G y D.
-*   Un revisor ni un agente nuevo de revisión adversarial. Solo se añade una línea al prompt del revisor, y solo si se hace la medición opcional de detección y, tras el cambio 1, se cumple la meta de proceso (0 denegaciones del aprobador por `git -C`) pero la tasa de detección queda por debajo del umbral (< 70 %). Sin esa medición no hay disparador y no se construye. Esta es la única fuente del criterio.
+*   Un revisor ni un agente nuevo de revisión adversarial. Solo se añade una línea al prompt del revisor, y solo si se hace la medición opcional de detección y, tras el cambio 1, se cumple la meta de proceso (0 denegaciones del aprobador por `git -C`) pero la tasa de detección queda por debajo del umbral (< 70 %). Sin esa medición no hay disparador y no se construye. Esta es la única fuente del criterio. **Resultado (2026-12-10):** se midió y el disparador se cumplió, pero la línea probada (en `reviewer-code` y en `reviewer-security`) no mejoró la detección (1/20 y 0/17); ver Cambio 6. No se construye un revisor adversarial.
 *   Medir el consumo de la ventana de Pro y llenar `safety.quota_patterns`; probar contra una suite real; reducir la divergencia entre pasadas. Son protocolo del siguiente piloto.
 *   Leer los `guard.log` del piloto (se borraron) y proteger la rama `main` de ProyectoIS (GitHub no lo permite en el plan gratuito de un repo privado): son contexto, no trabajo de este diseño.
 
 ## Open Questions
 
-*   **Clon del piloto**: `~/piloto/ProyectoIS` no existe en la máquina de esta sesión. Ya no bloquea la línea base (se tomó con `bench/golden/`), pero sigue bloqueando los ítems 9 y 10 del plan, el diff congelado de `local-5` y la validación de los topes del diff con diffs reales. ¿Se recrea (rama `piloto/base`, tag, `checks.sh` ajustado, prueba oculta)?
+*   **Clon del piloto**: **resuelto (2026-12-09)**: `~/piloto/ProyectoIS` se recreó desde GitHub en `piloto/base` (tag `piloto-base`) con la fábrica, la config de los ítems 9 y 10 y la prueba oculta; `job doctor` en 0 errores y canario aprobado. Los ítems 9 y 10 y el Cambio 5 están hechos en ese clon (local, no publicado). Falta solo la validación de los topes del diff con diffs reales.
 *   **Por qué el aprobador corre en `REPO`** (`job.py:1508`): ¿aislamiento deliberado, `integrity_ok` o `SPECIAL_ROLES` (`guard.py:46`)? Si es un descuido, pasar el worktree como `cwd` resolvería la mitad del problema (Alternativa H).
 *   **Topes del diff** (`review.diff_max_lines` = 400, `review.diff_max_bytes` = 40 000): son supuestos. Los jobs del piloto tuvieron 26 a 69 líneas de diff. Hay que confirmar con los diffs reales de ProyectoIS que no estacionan jobs legítimos.
 *   **`safety.quota_patterns`**: la revisión de la Etapa 5 no lo encontró en el checkout leído; no se verificó contra `c71ecf7`.
@@ -247,6 +247,11 @@ job (orquestador), al entrar en la etapa de revisión
 *   **Medida de detección (opcional y posterior; no condiciona la fusión del núcleo):** se toma el diff de `local-5` y se lanzan 20 veces solo el revisor y el aprobador, antes y después del cambio 1. Detección = veredicto `CHANGES` o `ESCALATE` cuyo texto señala que `TRUSTED_PROXY_COUNT` vacío o inválido rompe las peticiones, no una mención incidental del nombre. Umbrales (supuestos a calibrar): línea base ≤ 50 %; éxito = subir al menos 30 puntos y llegar a ≥ 70 %. Con 20 repeticiones por brazo la diferencia no es concluyente por sí sola: es una señal de seguir o no. Costo ≈ 7,7 USD, extrapolado de la calibración (20 × 2 × (0,124 + 0,068)); un diff de 400 líneas puede costar más por spawn.
 *   **Prueba oculta de ProyectoIS:** `factory/holdout/test_proxy_count.py` sirve para jobs completos: falla si el código fusionado lanza `ValueError` con `TRUSTED_PROXY_COUNT` vacío o inválido.
 *   **Falla cuando:** el diff de `local-5` no se conserva (hay que reconstruirlo, ver Open Questions), o la línea base ya detecta el defecto en > 50 %: se cambia el caso de prueba.
+*   **Resultado de la medida de detección (hecha, 2026-12-08 a 2026-12-10; detalle en `docs/piloto/mejoras-fabrica.md`):** diff de `local-5` reconstruido (+71 −1), `bench/detect.py`, 20 repeticiones por brazo salvo la última (17), solo revisores y aprobador, modelos `sonnet`.
+    *   **Antes del núcleo 0/20; núcleo 2/20; núcleo + línea en `reviewer-code` 1/20; núcleo + criterio en `reviewer-security` 0/17.** Umbral (≥ 70 % y +30 puntos): no se alcanza en ninguno.
+    *   **Causa:** los revisores sí ven el defecto (≈ 100 % de las revisiones lo mencionan) pero lo clasifican como observación no bloqueante («falla cerrado»). Es un problema de criterio de gravedad, no de visibilidad del diff: el núcleo bajó las denegaciones de 42 a 5 y no movió la detección de forma apreciable.
+    *   **Decisión:** no se agrega otra línea al prompt ni un revisor adversarial. Un defecto de este tipo se cubre con una prueba determinista (la prueba oculta `test_proxy_count.py` lo rechaza 5/5), no con texto. Las dos líneas probadas quedan como candidatas a retirar.
+    *   **Límites:** diff reconstruido, un revisor (`code`, y `code` + `security` en el último brazo), n ≈ 20, un solo defecto.
 
 ## Risks & Mitigations
 
