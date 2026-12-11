@@ -70,3 +70,20 @@ Además, el run 2 de la tarea 02, que en la línea base quedó `blocked` por el 
 *   **Hallazgo:** el revisor sí ve el defecto: en 40 de 40 revisiones escribe que un `TRUSTED_PROXY_COUNT` no numérico lanza `ValueError` y da 500 en cada petición, y aun así lo clasifica como «no bloqueante» y emite `PASS`. El aprobador lo repite como seguimiento. El problema no es de visibilidad del diff sino del criterio de gravedad del revisor; inyectar el diff bajó las denegaciones de 42 a 5 pero no movió la detección de forma apreciable.
 *   **Auditoría manual:** el juez automático (regex) se revisó contra los 40 textos; perdía la repetición 5 «después» porque cita `int(os.environ...)` sin nombrar la variable, y se corrigió. El `ESCALATE` de la repetición 2 «antes» no cuenta: el aprobador escaló porque su `git diff piloto/base <rama>` incluía archivos de `factory/bin/` (artefacto del montaje: la base lleva la fábrica del brazo), no por el defecto.
 *   **Límites:** diff reconstruido (no el original); un solo revisor (`code`, sin `security`) y modelos `sonnet`; el brazo «antes» deja que el aprobador intente `git diff` por su cuenta (de ahí 42 denegaciones); n = 20 por brazo.
+
+### Línea del prompt del revisor (2026-12-09)
+
+Disparador del diseño: se añadió a `reviewer-code` «un valor de entorno o de entrada mal formado (vacío o no numérico) que hace fallar todas las peticiones o el arranque es un defecto bloqueante: `VERDICT: CHANGES`» (#48, fábrica en `c77c0af`). Se midió con el mismo arnés y el mismo diff, un solo brazo.
+
+| Brazo | Muestras válidas | Detección | `CHANGES` | Reviewers que mencionan el defecto |
+| --- | --- | --- | --- | --- |
+| antes del núcleo (`69d9f06`) | 20 | 0 / 20 | 0 | 20 |
+| núcleo (`179859b`) | 20 | 2 / 20 | 2 | 20 |
+| núcleo + línea (`c77c0af`) | 20 | **1 / 20** | 1 | 20 |
+
+*   **La línea no funcionó.** Con ella el revisor sigue viendo el defecto en 20 de 20 revisiones y sigue dándolo por no bloqueante en 19 (`PASS`). La detección (1/20 frente a 2/20 sin la línea) está dentro del ruido. Umbral del diseño (≥ 70 % y +30 puntos): no se alcanza.
+*   **Sin falsos positivos en el banco:** `bench/run.py --only 01,02 --runs 2` con la línea: 4 de 4 como se esperaba (01 `merged`, 02 `needs-human` por `approval`), 2,52 USD.
+*   **Qué falló en la medición y se corrigió.** La primera corrida chocó con el **límite de 5 horas de Claude Pro** (HTTP 429, «You've hit your 5-hour limit · resets 3am»): 11 de las 20 repeticiones quedaron sin veredicto y el banco 01/02 falló 0/4 con costo 0. Se repitió después del reinicio y se completaron las 11 que faltaban. `detect.py` ya no cuenta como muestra una repetición sin veredicto del revisor.
+*   **Hallazgo de cuota:** la fábrica trató el 429 como `blocked` tras 3 intentos y no como cuota, porque `safety.quota_patterns` viene vacío por defecto. El mensaje real (`You've hit your 5-hour limit`) ya se conoce; ver el protocolo de cuota de `docs/piloto/README.md`.
+*   **Costo total de la medición de la línea:** 3,86 (detección) + 2,52 (banco) = 6,38 USD, más 0,32 USD de las repeticiones cortadas por la cuota.
+*   **Decisión pendiente:** la línea sola no mueve la detección. Opciones: quitarla, o probar una redacción que obligue a ejecutar el caso (por ejemplo, exigir al revisor que escriba la entrada inválida concreta y su efecto antes de decidir `PASS`), o asignar el criterio al revisor de seguridad en lugar del de código.
