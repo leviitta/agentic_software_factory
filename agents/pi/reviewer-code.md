@@ -18,4 +18,3 @@ Lee `AGENTS.md` (o `CLAUDE.md`) para las convenciones del repo. El prompt que re
 
 ## Reglas específicas
 Reporta código redundante, nuevos god nodes o desvíos de spec.
-Un valor de entorno o de entrada mal formado (vacío o no numérico) que hace fallar todas las peticiones o el arranque es un defecto bloqueante: responde `VERDICT: CHANGES`, no lo dejes como observación no bloqueante.

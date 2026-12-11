@@ -676,6 +676,14 @@ class RunLaunchTests(unittest.TestCase):
         self.assertIn("estimado=$1.00 (1 spawns)", line)
         self.assertIn("2 spawns no medidos", line)
 
+    def test_default_quota_patterns_match_the_real_pro_limit_message_and_nothing_else(self):
+        pats = self.safety.get({"safety": {}})["quota_patterns"]
+        real = "You've hit your 5-hour limit · resets 3am (America/Santiago)"
+        self.assertTrue(self.run.quota_hit(real, pats))
+        self.assertTrue(self.run.quota_hit("you\u2019ve hit your weekly limit", pats))
+        for benign in ("the rate limit of the function was hit", "hit your target", "usage limit of the tool", ""):
+            self.assertFalse(self.run.quota_hit(benign, pats), benign)
+
     def test_quota_match_costs_nothing_and_ignores_case(self):
         line = self.launch("quota", self.sf(quota_patterns=["USAGE limit reached"]))
         self.assertEqual((line["usd"], line["measured"], line["estimated"], line["exit"]), (0.0, False, False, 1))
