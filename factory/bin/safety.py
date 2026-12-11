@@ -22,7 +22,7 @@ DEFAULTS = {
     "stuck_minutes": 60,
     "budget": {"per_job_usd": 5, "per_day_usd": 25, "per_week_usd": 100, "unmeasured_usd_per_spawn": 1.0},
     "scrub_env": [],
-    "quota_patterns": [],  # regex (sin distinguir mayúsculas) del mensaje de límite de uso de Pro; vacía = sin detección
+    "quota_patterns": [r"you['’]ve hit your [\w-]+ limit"],  # regex (sin distinguir mayúsculas) del mensaje de límite de uso de Pro («You've hit your 5-hour limit · resets 3am»); vacía = sin detección
     "quota_reset_hours": 5,  # estimación de la espera hasta que la ventana de Pro se reinicia
     "quota_max_hits": 3,  # golpes de cuota de un job antes de pasarlo a una persona
     "guard": {"bash_allow": {

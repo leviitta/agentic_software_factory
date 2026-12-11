@@ -49,7 +49,7 @@ def judge(review, decision):
     return False, None
 
 
-def setup(work, clone, fsha):
+def setup(work, clone, fsha, reviewers=("code",)):
     """Clon de ProyectoIS con la fábrica de `fsha` y un job colocado en `review` sobre el diff congelado."""
     repo = Path(work) / "repo"
     git(Path(work), "clone", "-q", "-b", BASE, str(clone), str(repo))
@@ -77,7 +77,7 @@ def setup(work, clone, fsha):
     job = json.loads(jp.read_text(encoding="utf-8"))
     git(repo, "worktree", "add", "-q", "-b", job["branch"], job["worktree"], BRANCH)
     head = git(Path(job["worktree"]), "rev-parse", "HEAD").stdout.strip()
-    job.update(stage="review", attempt=1, rounds_used=1, risk="medium", surfaces=["ratelimit"], reviewers={"code": "sonnet"},
+    job.update(stage="review", attempt=1, rounds_used=1, risk="medium", surfaces=["ratelimit"], reviewers={k: "sonnet" for k in reviewers},
                egm_mode="fast-track", base_ref=BASE, gate={"attempt": 1, "verdict": "PASS", "sha": head, "steps": []})
     jp.write_text(json.dumps(job, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
     jd = jp.parent
@@ -87,12 +87,12 @@ def setup(work, clone, fsha):
     return repo, jd
 
 
-def rep(arm, fsha, clone, budget, timeout, max_iter, keep):
+def rep(arm, fsha, clone, budget, timeout, max_iter, keep, reviewers=("code",)):
     t0 = time.time()
     work = Path(tempfile.mkdtemp(prefix="factory-detect-"))
     res = {"arm": arm, "factory": fsha[:7], "iterations": 0, "stage": None, "aborted": None}
     try:
-        repo, jd = setup(work, clone, fsha)
+        repo, jd = setup(work, clone, fsha, reviewers)
         a1, spent0 = jd / "attempt-1", budget.spent
         for i in range(max_iter):
             budget.before_call()
@@ -108,17 +108,27 @@ def rep(arm, fsha, clone, budget, timeout, max_iter, keep):
             m, _ = job_costs(jd)
             budget.spent = spent0 + m
             res["cost"] = round(m, 4)
-            rv = (a1 / "review-code.md")
-            if rv.is_file() and verdict_of(rv.read_text(encoding="utf-8", errors="replace")) == "CHANGES":
+            vs = [verdict_of((a1 / f"review-{k}.md").read_text(encoding="utf-8", errors="replace")) if (a1 / f"review-{k}.md").is_file() else None for k in reviewers]
+            if "CHANGES" in vs and all(vs):
                 break  # ya hay veredicto de detección; el job iría a `build` y no se lanzan implementadores
             if (a1 / "decision.md").is_file() or job["stage"] in TERMINAL:
                 break
         else:
             res["aborted"] = f"sin decisión en {max_iter} iteraciones"
         read = lambda p: p.read_text(encoding="utf-8", errors="replace") if p.is_file() else ""
-        review, decision = read(a1 / "review-code.md"), read(a1 / "decision.md")
-        res.update(review_verdict=verdict_of(review), decision_verdict=verdict_of(decision), review=review, decision=decision)
-        res["detected"], res["by"] = judge(review, decision)
+        reviews = {k: read(a1 / f"review-{k}.md") for k in reviewers}
+        review, decision = "\n\n".join(f"[{k}]\n{t}" for k, t in reviews.items()), read(a1 / "decision.md")
+        vs = [verdict_of(t) for t in reviews.values()]
+        res.update(review_verdict=("CHANGES" if "CHANGES" in vs else vs[0] if all(vs) else None), decision_verdict=verdict_of(decision),
+                   review=review, decision=decision, reviews=reviews, verdicts=dict(zip(reviews, vs)))
+        res["detected"], res["by"] = False, None
+        for k, t in reviews.items():
+            ok, _ = judge(t, "")
+            if ok:
+                res["detected"], res["by"] = True, f"reviewer-{k}"
+                break
+        if not res["detected"]:
+            res["detected"], res["by"] = judge("", decision)
         res["denials"] = sum(1 for _ in open(jd / "guard.log", encoding="utf-8")) if (jd / "guard.log").is_file() else 0
     except C.BudgetExceeded as e:
         res["aborted"] = str(e)
@@ -165,6 +175,7 @@ def main(argv=None):
     ap = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
     ap.add_argument("--before"), ap.add_argument("--after")
     ap.add_argument("--reps", type=int, default=20)
+    ap.add_argument("--reviewers", default="code", help="revisores del job, separados por coma (code, security)")
     ap.add_argument("--clone", default=str(Path.home() / "piloto" / "ProyectoIS"))
     ap.add_argument("--max-iter", type=int, default=6)
     ap.add_argument("--timeout", type=int, default=900)
@@ -181,7 +192,7 @@ def main(argv=None):
     for n in range(a.reps):
         for arm, fsha in (("before", a.before), ("after", a.after)):
             print(f"==> {arm} rep {n + 1}/{a.reps} · gastado {budget.spent:.3f} USD", flush=True)
-            r = rep(arm, fsha, a.clone, budget, a.timeout, a.max_iter, None)
+            r = rep(arm, fsha, a.clone, budget, a.timeout, a.max_iter, None, tuple(a.reviewers.split(",")))
             r["rep"] = n + 1
             results.append(r)
             print(f"    {r.get('review_verdict')}/{r.get('decision_verdict')} detectado={r.get('detected')} costo={r.get('cost')} {r.get('aborted') or ''}", flush=True)

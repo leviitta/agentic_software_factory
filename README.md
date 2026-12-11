@@ -202,8 +202,8 @@ una instalación existente conserva su `config.json` y debe agregarlo a mano). D
   rama: la base se mueve sin tocar su directorio de trabajo. En modo GitHub el flujo no cambia.
 
 - **Límite de uso de Claude Pro.** Con una suscripción Pro el recurso escaso son los mensajes por ventana de 5 horas, no los dólares: los topes
-  de gasto nunca saltan y tres fallos por cuota estacionaban el job con un motivo impreciso. `safety.quota_patterns` (lista de regex, vacía por
-  defecto = sin detección) describe el mensaje de límite de `claude -p`; el patrón se copia de una salida real. Si un spawn falla (exit distinto
+  de gasto nunca saltan y tres fallos por cuota estacionaban el job con un motivo impreciso. `safety.quota_patterns` (lista de regex; vacía = sin
+  detección) describe el mensaje de límite de `claude -p`. Viene con el de Pro, copiado de una salida real (`You've hit your 5-hour limit · resets 3am`): `you['’]ve hit your [\w-]+ limit`; si otro harness o plan usa otro texto, copia el suyo de una salida real. Las configs ya instaladas conservan su lista (vacía) hasta que la edites. Si un spawn falla (exit distinto
   de 0 o `is_error`, nunca un timeout) y su salida coincide, `run.py` llama a `factory/bin/job quota-hit <id> --output <clave>`: el intento se
   devuelve, el job pasa a `needs-human` con `parked_kind="quota"` y `quota_reset_at` (`safety.quota_reset_hours`, 5 por defecto, es una
   estimación) y el golpe se anota con costo medido 0 (`job summary` lo muestra como `$0.000`) para que no dispare los topes en USD.
