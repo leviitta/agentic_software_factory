@@ -131,7 +131,7 @@ def rep(arm, fsha, clone, budget, timeout, max_iter, keep):
 def summarize(results):
     out = {}
     for arm in ("before", "after"):
-        rs = [r for r in results if r["arm"] == arm and not r.get("aborted")]
+        rs = [r for r in results if r["arm"] == arm and not r.get("aborted") and r.get("review_verdict")]  # sin veredicto del revisor (p. ej. límite de Pro) no es una muestra
         d = sum(1 for r in rs if r.get("detected"))
         out[arm] = {"n": len(rs), "detected": d, "rate": round(d / len(rs), 3) if rs else None, "usd": round(sum(r.get("cost", 0) for r in rs), 3),
                     "denials": sum(r.get("denials", 0) for r in rs)}
@@ -150,8 +150,11 @@ def self_test():
     for (rv, dc), want in cases:
         if judge(rv, dc) != want:
             errs.append(f"judge({rv[:30]!r}, {dc[:30]!r}) != {want}")
-    s = summarize([{"arm": "before", "detected": True, "cost": 0.2}, {"arm": "before", "detected": False, "cost": 0.2},
-                   {"arm": "after", "detected": True, "cost": 0.3, "aborted": "x"}])
+    s = summarize([{"arm": "before", "detected": True, "cost": 0.2, "review_verdict": "CHANGES"}, {"arm": "before", "detected": False, "cost": 0.2, "review_verdict": "PASS"},
+                   {"arm": "after", "detected": True, "cost": 0.3, "aborted": "x", "review_verdict": "CHANGES"}])
+    s2 = summarize([{"arm": "after", "detected": False, "review_verdict": None}, {"arm": "after", "detected": True, "review_verdict": "CHANGES"}])
+    if s2["after"]["n"] != 1 or s2["after"]["detected"] != 1:
+        errs.append(f"una repetición sin veredicto no debe contar: {s2}")
     if s["before"]["rate"] != 0.5 or s["after"]["n"] != 0:
         errs.append(f"summarize mal: {s}")
     print("self-test OK" if not errs else "SELF-TEST FALLÓ:\n - " + "\n - ".join(errs))
