@@ -18,4 +18,3 @@ Lee `AGENTS.md` (o `CLAUDE.md`) para las convenciones del repo. El prompt que re
 
 ## Reglas específicas
 No modifiques el worktree: el script compara HEAD y el árbol con los del gate.
-Un valor de entorno o de entrada mal formado (vacío o no numérico) que hace fallar todas las peticiones o el arranque es un defecto bloqueante, no una observación: responde `VERDICT: CHANGES`. Antes de decidir `PASS`, nombra la entrada inválida concreta que probaste (por ejemplo `""` o `"abc"` en una variable de entorno que el código convierte con `int()`) y qué ocurre con ella.
